@@ -1,4 +1,4 @@
-﻿from collections import deque
+from collections import deque
 import re
 
 import numpy as np
@@ -23,6 +23,7 @@ class TransferPolicy(PIDWorstZonePolicy):
     FORGETTING = 0.995
     RESIDUAL_RATE = 0.2  # Fast disturbance estimate, separate from RLS.
     RESIDUAL_LIMIT_K = 1.0  # Maximum drift correction in K per step.
+    PRECONDITION_HOURS = 1.0
 
     @property
     def name(self):
@@ -64,6 +65,8 @@ class TransferPolicy(PIDWorstZonePolicy):
         self.last_prediction = np.zeros(n)
         self.last_current_estimate = np.zeros(n)
         self._step = 0
+        self._outdoor_history = deque(maxlen=288)
+        self._climate_regime = "MILD_SWING"
 
     def _zone_areas(self, zone_map):
         areas = np.full(self._zone_count, 60.0)
@@ -106,7 +109,20 @@ class TransferPolicy(PIDWorstZonePolicy):
             low, high = bounds["min_native_value"], bounds["max_native_value"]
         return float(np.clip(2.0 * (value - low) / (high - low) - 1.0, -1.0, 1.0))
 
-    def _bands(self, obs):
+    def _detect_climate(self, outside_temp: float) -> str:
+        self._outdoor_history.append(float(outside_temp))
+        if len(self._outdoor_history) < 24:
+            return self._climate_regime
+        arr = np.asarray(self._outdoor_history)
+        mean_t = float(np.mean(arr))
+        min_t = float(np.min(arr))
+        if min_t > 291.15 and mean_t > 294.15:
+            return "TROPICAL_HOT"
+        if min_t < 265.15:
+            return "ARCTIC_COLD"
+        return "MILD_SWING"
+
+    def _bands(self, obs, mean_outside: float = 290.0):
         hour, day = self._get_hour_and_day(obs)
         scheduled = day < 5 and self.morning_start_hour <= hour < self.evening_start_hour
         now = self._read(obs, "comfort_mode_now", scheduled) > 0.5
@@ -119,9 +135,33 @@ class TransferPolicy(PIDWorstZonePolicy):
                 lo, hi = fallback
             low.append(lo)
             high.append(hi)
-        low, high = np.asarray(low), np.asarray(high)
+        low, high = np.asarray(low, dtype=float), np.asarray(high, dtype=float)
+
+        # Smooth preconditioning before occupied hours instead of a step jump.
+        if not now and soon:
+            precond_hours = 1.5 if self._climate_regime == "ARCTIC_COLD" else self.PRECONDITION_HOURS
+            remaining = max(0.0, (self.morning_start_hour - hour) % 24.0)
+            progress = float(np.clip(1.0 - remaining / max(0.1, precond_hours), 0.0, 1.0))
+            eco_lo, eco_hi = self.eco_temp_window
+            com_lo, com_hi = self.comfort_temp_window
+            low = eco_lo + progress * (com_lo - eco_lo) + np.zeros_like(low)
+            high = eco_hi + progress * (com_hi - eco_hi) + np.zeros_like(high)
+
         margin = np.minimum(0.1, (high - low) * 0.2)
-        return low + margin, high - margin
+        low = low + margin
+        high = high - margin
+
+        # Deadband floating when occupied: hug lower bound in winter, upper bound in summer.
+        if now:
+            c_min, c_max = float(self.comfort_temp_window[0]), float(self.comfort_temp_window[1])
+            if mean_outside < 288.15 or self._climate_regime == "ARCTIC_COLD":
+                low = np.clip(low, c_min + 0.20, c_min + 0.50)
+                high = np.clip(high, c_max - 0.20, c_max)
+            elif mean_outside > 294.15 or self._climate_regime == "TROPICAL_HOT":
+                low = np.clip(low, c_min, c_min + 0.20)
+                high = np.clip(high, c_max - 0.30, c_max - 0.10)
+
+        return low, high
 
     @staticmethod
     def _features(temperature, outside, mass):
@@ -232,6 +272,10 @@ class TransferPolicy(PIDWorstZonePolicy):
         fraction = np.max(requested / max_flow[None, :], axis=1)
         pressure = np.clip(self.DESIGN_PRESSURE * fraction**2,
                            self.MIN_PRESSURE, self.DESIGN_PRESSURE)
+        # Heating-dominant static pressure reset: drop fan pressure to 200 Pa floor
+        # when no zone in this AHU needs cooling, and open dampers proportionally.
+        if not np.any(cooling_kw > 0.0):
+            pressure = np.full_like(pressure, self.MIN_PRESSURE)
         pressure_ratio = np.sqrt(pressure / self.DESIGN_PRESSURE)
         damper = np.clip(requested / (max_flow[None, :] * pressure_ratio[:, None]), 0.1, 1)
         flow = damper * max_flow[None, :] * pressure_ratio[:, None]
@@ -291,6 +335,8 @@ class TransferPolicy(PIDWorstZonePolicy):
         for ctrl, group in zip(self.ahu_controllers, self._groups):
             if len(group):
                 outside[group] = np.clip(self._read(obs, ctrl.get("oat_idx"), observed[group].mean()), 200, 340)
+        mean_outside = float(outside.mean())
+        self._climate_regime = self._detect_climate(mean_outside)
         temperature = observed.copy()
         if self._history and self.OBSERVATION_DELAY:
             previous = self._history[-1]
@@ -298,7 +344,7 @@ class TransferPolicy(PIDWorstZonePolicy):
                                         previous["flow"], previous["supply"], previous["reheat"])
         self.last_current_estimate = temperature.copy()
         self._mass_temperature = 0.98 * self._mass_temperature + 0.02 * temperature
-        low, high = self._bands(obs)
+        low, high = self._bands(obs, mean_outside)
         drift = self._drift(temperature, outside, self._mass_temperature)
         water = np.clip(self._read(obs, self._water_sensor, 340.0), 280, 360)
         capacities = np.array([max(0.01, self._read(obs, f"{zone}_supply_air_flowrate_setpoint", 2.0))
@@ -330,12 +376,36 @@ class TransferPolicy(PIDWorstZonePolicy):
             # A group can need reheat even when its hottest zone drives cooling.
             any_heating |= bool(plan["run"] and (np.any(plan["valve"] > 1e-6)
                                                  or np.any(temperature[group] + drift[group] < low[group])))
+
+        # Climate-aware heating suppression & minimum pump differential pressure.
+        if self._climate_regime == "TROPICAL_HOT":
+            any_heating = False
+            reheat[:] = 0.0
+            pressure_water = 0.0
+            valves = np.zeros(self._zone_count)
+        elif any_heating:
+            valve_need = reheat / (self.WATER_CAPACITY * np.maximum(water - supply, 1.0))
+            pressure_water = float(np.clip(np.max(valve_need) ** 2 * 1.05, 0.0, 20.0))
+            if pressure_water > 1e-8:
+                valves = np.clip(valve_need / np.sqrt(pressure_water), 0.0, 1.0)
+            else:
+                valves = np.zeros(self._zone_count)
+                any_heating = False
+        else:
+            pressure_water = 0.0
+            valves = np.zeros(self._zone_count)
+
+        for zone_index, (zone, _, actions) in enumerate(self._zones):
+            index = actions.get("reheat_valve_percentage_command")
+            if index is not None:
+                continuous[index] = self._encode(f"{zone}_reheat_valve_percentage_command", valves[zone_index], 0, 1)
+
         if self.water_temp_idx is not None:
             continuous[self.water_temp_idx] = self._encode("supply_water_temperature_setpoint",
                                                           345.0 if any_heating else 310.0, 310, 350)
         if self.water_pressure_idx is not None:
             continuous[self.water_pressure_idx] = self._encode("differential_pressure_setpoint",
-                                                              20.0 if any_heating else 0.0, 0, 20)
+                                                              pressure_water if any_heating else 0.0, 0, 20)
         if 0 <= self.water_discrete_idx < self.n_discrete:
             discrete[self.water_discrete_idx] = int(any_heating)
         prediction = self._predict(temperature, outside, self._mass_temperature, flow, supply, reheat)
