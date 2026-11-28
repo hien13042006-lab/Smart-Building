@@ -8,7 +8,7 @@ from smart_buildings.baselines.pid_plus import PIDWorstZonePolicy
 
 
 class TransferPolicy(PIDWorstZonePolicy):
-    """Predict each zone, then minimize energy plus predicted band violations."""
+    """Minimize energy and one-step band violations with online residual correction."""
 
     USE_SENSOR_BAND = True
     AIR_CAPACITY = 1.2 * 1006.0  # J/(m3 K)
@@ -21,6 +21,8 @@ class TransferPolicy(PIDWorstZonePolicy):
     COMFORT_WEIGHT = 50000.0
     OBSERVATION_DELAY = 1  # Flexible simulator updates zone sensors before solving.
     FORGETTING = 0.995
+    RESIDUAL_RATE = 0.2  # Fast disturbance estimate, separate from RLS.
+    RESIDUAL_LIMIT_K = 1.0  # Maximum drift correction in K per step.
 
     @property
     def name(self):
@@ -48,6 +50,8 @@ class TransferPolicy(PIDWorstZonePolicy):
         self._history = deque(maxlen=self.OBSERVATION_DELAY + 1)
         self._mass_temperature = None
         self._last_observed = None
+        self._last_observed_valid = None
+        self._residual = np.zeros(n)
         self._model = np.tile([0.0, 0.05, 0.4, 0.4], (n, 1))
         if n:
             # Geometric prior for 300 s of effective air/fabric heat capacity.
@@ -127,7 +131,8 @@ class TransferPolicy(PIDWorstZonePolicy):
 
     def _drift(self, temperature, outside, mass):
         features = self._features(temperature, outside, mass)
-        return np.clip(np.sum(features * self._model[:, :3], axis=1), -5.0, 5.0)
+        return np.clip(np.sum(features * self._model[:, :3], axis=1)
+                       + self._residual, -5.0, 5.0)
 
     def _predict(self, temperature, outside, mass, flow, supply, reheat):
         drift = self._drift(temperature, outside, mass)
@@ -150,18 +155,28 @@ class TransferPolicy(PIDWorstZonePolicy):
                                     np.clip(thermal_kw, -100.0, 100.0)))
         delta = observed - state
         valid = valid & record["valid"] & (np.abs(delta) < 15.0)
+        if self._last_observed_valid is not None:
+            valid &= self._last_observed_valid
         if not np.any(valid):
             return
         x, covariance = features[valid], self._covariance[valid]
         px = np.einsum("nij,nj->ni", covariance, x)
         denominator = self.FORGETTING + np.sum(x * px, axis=1)
         weight = px / denominator[:, None]
-        error = np.clip(delta[valid] - np.sum(self._model[valid] * x, axis=1), -3.0, 3.0)
+        # Score the delayed, measured transition before fitting its label.
+        # thermal_kw uses the final observed temperature, so this innovation
+        # is a drift correction (K/step) for the implicit thermal equation.
+        innovation = delta[valid] - np.sum(self._model[valid] * x, axis=1)
+        # Do not make the slow model also fit the disturbance already covered
+        # by the previous fast estimate.
+        error = np.clip(innovation - self._residual[valid], -3.0, 3.0)
         updated = self._model[valid] + weight * error[:, None]
         self._model[valid] = np.clip(updated, [-2, 0, 0, 0.02], [2, 2, 2, 2])
         covariance = (covariance - weight[:, :, None] * px[:, None, :]) / self.FORGETTING
         self._covariance[valid] = (covariance + covariance.transpose(0, 2, 1)) * 0.5
         self._covariance[valid] += np.eye(4) * 1e-8
+        target = np.clip(innovation, -self.RESIDUAL_LIMIT_K, self.RESIDUAL_LIMIT_K)
+        self._residual[valid] += self.RESIDUAL_RATE * (target - self._residual[valid])
         # These errors compare forecasts to observations only after labels arrive.
         forecast_error = np.abs(record["prediction"][valid] - observed[valid]).mean()
         persistence = record.get("observation", state)
@@ -170,6 +185,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         rate = 1.0 / self.prediction_count
         self.prediction_mae += rate * (forecast_error - self.prediction_mae)
         self.persistence_mae += rate * (persistence_error - self.persistence_mae)
+
 
     def _choose_ahu(self, ctrl, group, temperature, outside, water, low, high, max_flow,
                     drift, obs):
@@ -309,12 +325,18 @@ class TransferPolicy(PIDWorstZonePolicy):
                               "supply": supply, "reheat": reheat, "prediction": prediction,
                               "valid": valid.copy()})
         self._last_observed = observed.copy()
+        self._last_observed_valid = valid.copy()
         self._step += 1
         return {"continuous_action": continuous, "discrete_action": discrete}
 
     def diagnostics(self):
         return {"zones": self._zone_count, "steps": self._step,
+                "prediction_horizon_steps": 1,
                 "labeled_predictions": self.prediction_count,
                 "forecast_mae_K": float(self.prediction_mae), "persistence_mae_K": float(self.persistence_mae),
+                "mean_residual_K_per_step": float(self._residual.mean())
+                if self._zone_count else 0.0,
+                "mean_abs_residual_K_per_step": float(np.abs(self._residual).mean())
+                if self._zone_count else 0.0,
                 "mean_thermal_gain_K_per_kW_step": float(self._model[:, 3].mean())
                 if self._zone_count else 0.0}
