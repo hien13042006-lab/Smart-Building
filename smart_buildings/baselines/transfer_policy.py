@@ -24,6 +24,14 @@ class TransferPolicy(PIDWorstZonePolicy):
     RESIDUAL_RATE = 0.2  # Fast disturbance estimate, separate from RLS.
     RESIDUAL_LIMIT_K = 1.0  # Maximum drift correction in K per step.
     PRECONDITION_HOURS = 1.0
+    # Comfort is paid per occupant (reward: s_max = occupancy x productivity), and
+    # is linear up to 5 K outside the band, so the objective scales with people.
+    OCCUPANCY_WEIGHTING = True
+    COMFORT_FLOOR_NOW = 0.4    # in comfort hours, minimum share of the full weight
+    COMFORT_FLOOR_SOON = 0.7   # pre-conditioning: people are about to arrive
+    COMFORT_FLOOR_OFF = 0.1    # unoccupied hours: only a safety weight
+    COMFORT_QUAD = 0.5         # old policy used 2.0; the true shortfall is linear
+    USE_CLIMATE_REGIME = True
 
     @property
     def name(self):
@@ -67,6 +75,9 @@ class TransferPolicy(PIDWorstZonePolicy):
         self._step = 0
         self._outdoor_history = deque(maxlen=288)
         self._climate_regime = "MILD_SWING"
+        self._occ_ref = 10.0
+        self._comfort_scale = 1.0
+        self._allow_reheat = True
 
     def _zone_areas(self, zone_map):
         areas = np.full(self._zone_count, 60.0)
@@ -111,6 +122,8 @@ class TransferPolicy(PIDWorstZonePolicy):
 
     def _detect_climate(self, outside_temp: float) -> str:
         self._outdoor_history.append(float(outside_temp))
+        if not self.USE_CLIMATE_REGIME:
+            return "MILD_SWING"
         if len(self._outdoor_history) < 24:
             return self._climate_regime
         arr = np.asarray(self._outdoor_history)
@@ -162,6 +175,21 @@ class TransferPolicy(PIDWorstZonePolicy):
                 high = np.clip(high, c_max - 0.30, c_max - 0.10)
 
         return low, high
+
+    def _occupancy_scale(self, obs):
+        """Share of the full comfort weight to use now (building-level people)."""
+        if not self.OCCUPANCY_WEIGHTING or "num_occupants" not in self._fields:
+            return 1.0
+        occupants = max(0.0, self._read(obs, "num_occupants", 0.0))
+        self._occ_ref = max(self._occ_ref, occupants)
+        share = min(occupants / self._occ_ref, 1.0)
+        hour, day = self._get_hour_and_day(obs)
+        scheduled = day < 5 and self.morning_start_hour <= hour < self.evening_start_hour
+        now = self._read(obs, "comfort_mode_now", scheduled) > 0.5
+        soon = self._read(obs, "comfort_mode_soon", 0.0) > 0.5
+        floor = (self.COMFORT_FLOOR_NOW if now else
+                 self.COMFORT_FLOOR_SOON if soon else self.COMFORT_FLOOR_OFF)
+        return floor + (1.0 - floor) * share
 
     @staticmethod
     def _features(temperature, outside, mass):
@@ -241,6 +269,7 @@ class TransferPolicy(PIDWorstZonePolicy):
     def _choose_ahu(self, ctrl, group, temperature, outside, water, low, high, max_flow,
                     drift, obs):
         t, free, gain = temperature[group], drift[group], self._model[group, 3]
+        reheat_ok = 1.0 if self._allow_reheat else 0.0  # match the suppression applied later
         lo, hi = low[group], high[group]
         # Do not request recovery of a large excursion in a single 5-minute step.
         heating_target = np.minimum(lo, t + 2.0)
@@ -262,7 +291,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         warmest = np.minimum(self.MAX_DISCHARGE_K, water)
         heat_flow = heating_kw[None, :] * 1000 / (
             self.AIR_CAPACITY * np.maximum(warmest - heating_target[None, :], 0.2))
-        water_capacity = self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
+        water_capacity = reheat_ok * self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
         # Beyond this flow the fully open coil cannot lift the stream to its
         # useful discharge temperature: more cold air can reduce net heating.
         useful_heat_flow = water_capacity[:, None] / (
@@ -288,7 +317,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         returned = self._return_temperature(t, flow, self._areas[group])
         mixed = recirc * returned + (1.0 - recirc) * outside
         supply = np.minimum(mixed, sat)
-        water_capacity = self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
+        water_capacity = reheat_ok * self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
         conductance = self.AIR_CAPACITY * flow
         wanted = np.maximum(heating_kw[None, :] * 1000
                             + conductance * (heating_target[None, :] - supply[:, None]), 0)
@@ -299,7 +328,8 @@ class TransferPolicy(PIDWorstZonePolicy):
             conductance * supply[:, None] + reheat) / 1000)
         predicted /= 1.0 + gain[None, :] * conductance / 1000
         violation = np.maximum(lo[None, :] - predicted, 0) + np.maximum(predicted - hi[None, :], 0)
-        comfort = self.COMFORT_WEIGHT * np.sum(violation + 2 * violation**2, axis=1)
+        comfort = self.COMFORT_WEIGHT * self._comfort_scale * np.sum(
+            violation + self.COMFORT_QUAD * violation**2, axis=1)
         total_flow = flow.sum(axis=1)
         fan = total_flow * pressure * (2 - recirc) / 0.9
         cooling = total_flow * self.AIR_CAPACITY * np.maximum(mixed - supply, 0) / 3.5
@@ -307,7 +337,8 @@ class TransferPolicy(PIDWorstZonePolicy):
         best = int(np.argmin(cost))
         off_prediction = t + free
         off_violation = np.maximum(lo - off_prediction, 0) + np.maximum(off_prediction - hi, 0)
-        off_cost = self.COMFORT_WEIGHT * np.sum(off_violation + 2 * off_violation**2)
+        off_cost = self.COMFORT_WEIGHT * self._comfort_scale * np.sum(
+            off_violation + self.COMFORT_QUAD * off_violation**2)
         if off_cost <= cost[best]:
             idle_inside = float(self._return_temperature(t, np.zeros_like(t), self._areas[group]))
             return {"run": False, "flow": np.zeros(len(group)), "supply": idle_inside,
@@ -345,6 +376,8 @@ class TransferPolicy(PIDWorstZonePolicy):
         self.last_current_estimate = temperature.copy()
         self._mass_temperature = 0.98 * self._mass_temperature + 0.02 * temperature
         low, high = self._bands(obs, mean_outside)
+        self._allow_reheat = self._climate_regime != "TROPICAL_HOT"
+        self._comfort_scale = self._occupancy_scale(obs)
         drift = self._drift(temperature, outside, self._mass_temperature)
         water = np.clip(self._read(obs, self._water_sensor, 340.0), 280, 360)
         capacities = np.array([max(0.01, self._read(obs, f"{zone}_supply_air_flowrate_setpoint", 2.0))
