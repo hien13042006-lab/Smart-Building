@@ -1,0 +1,355 @@
+from collections import deque
+import re
+
+import numpy as np
+from scipy import ndimage
+
+from smart_buildings.baselines.pid_plus import PIDWorstZonePolicy
+
+
+class TransferPolicy(PIDWorstZonePolicy):
+    """Score held HVAC commands over a short horizon, then replan each step.
+
+    Future outside/water temperatures and comfort bands are held at their
+    current values; room, thermal mass, return air and coil heat evolve.
+    Online learning and diagnostics still use one-step forecasts.
+    """
+
+    USE_SENSOR_BAND = True
+    AIR_CAPACITY = 1.2 * 1006.0  # J/(m3 K)
+    WATER_CAPACITY = 4180.0 * 1000.0 * 0.108 / 3600.0  # W/K per valve at 1 bar
+    MIN_PRESSURE = 200.0
+    DESIGN_PRESSURE = 2000.0
+    MIN_DAMPER = 0.1
+    MAX_RECIRCULATION = 0.7
+    MAX_DISCHARGE_K = 308.15
+    COMFORT_WEIGHT = 50000.0
+    OBSERVATION_DELAY = 1  # Flexible simulator updates zone sensors before solving.
+    FORGETTING = 0.995
+    PREDICTION_HORIZON = 3  # 15 minutes with the standard 300-second timestep.
+
+    @property
+    def name(self):
+        return "transfer"
+
+    def __init__(self, building_meta_data, action_spec):
+        super().__init__(building_meta_data, action_spec)
+        self._fields = {name: i for i, name in enumerate(self.field_names)}
+        self._action_bounds = building_meta_data.get("action_normalization_metadata", {})
+        self._zones = [zone for ctrl in self.ahu_controllers for zone in ctrl["zones"]]
+        self._zone_count = len(self._zones)
+        self._groups = []
+        offset = 0
+        for ctrl in self.ahu_controllers:
+            self._groups.append(np.arange(offset, offset + len(ctrl["zones"])))
+            offset += len(ctrl["zones"])
+        self._areas = self._zone_areas(building_meta_data.get("zone_map"))
+        self._water_sensor = next((i for name, i in self._fields.items()
+                                   if name.endswith("supply_water_temperature_sensor")), None)
+        self.reset()
+
+    def reset(self):
+        super().reset()
+        n = getattr(self, "_zone_count", 0)
+        self._history = deque(maxlen=self.OBSERVATION_DELAY + 1)
+        self._mass_temperature = None
+        self._last_observed = None
+        self._model = np.tile([0.0, 0.05, 0.4, 0.4], (n, 1))
+        if n:
+            # Geometric prior for 300 s of effective air/fabric heat capacity.
+            capacity = 7000.0 * self._areas + 15000.0 * np.sqrt(self._areas)
+            self._model[:, 3] = np.clip(300000.0 / capacity, 0.05, 1.5)
+        self._covariance = np.tile(np.diag([0.2, 0.2, 0.2, 0.02]), (n, 1, 1))
+        self.prediction_mae = 0.0
+        self.persistence_mae = 0.0
+        self.prediction_count = 0
+        self.last_prediction = np.zeros(n)
+        self.last_current_estimate = np.zeros(n)
+        self._step = 0
+
+    def _zone_areas(self, zone_map):
+        areas = np.full(self._zone_count, 60.0)
+        if zone_map is None or np.asarray(zone_map).ndim != 2:
+            return areas
+        labels, count = ndimage.label(np.asarray(zone_map) == 0)
+        counts = np.bincount(labels.ravel())[1:]
+        if count != self._zone_count:
+            return areas
+        for i, (vav_id, _, _) in enumerate(self._zones):
+            match = re.search(r"(\d+)$", vav_id)
+            index = int(match.group(1)) - 1 if match else i
+            if 0 <= index < count:
+                areas[i] = max(1.0, counts[index] * 0.04)
+        return areas
+
+    def _read(self, obs, field, fallback):
+        index = self._fields.get(field) if isinstance(field, str) else field
+        if index is None:
+            return float(fallback)
+        value = float(obs[index])
+        name = self.field_names[index]
+        # AHU-system measurement names contain an extra device prefix in some
+        # simulator versions. They bypass exact-name normalization even though
+        # metadata still lists the base sensor's mean/std. Keep plausible raw
+        # Kelvin intact; standardized temperatures are far outside this range.
+        if name.endswith("temperature_sensor") and 200.0 <= value <= 360.0:
+            return value
+        # The normalizer uses measurement names; device identifiers are prefixes.
+        matches = [(key, stats) for key, stats in self.observation_normalization_metadata.items()
+                   if name == key or name.endswith("_" + key)]
+        if matches:
+            _, stats = max(matches, key=lambda item: len(item[0]))
+            value = value * stats["sample_std"] + stats["sample_mean"]
+        return value if np.isfinite(value) else float(fallback)
+
+    def _encode(self, field, value, low, high):
+        bounds = self._action_bounds.get(field)
+        if bounds:
+            low, high = bounds["min_native_value"], bounds["max_native_value"]
+        return float(np.clip(2.0 * (value - low) / (high - low) - 1.0, -1.0, 1.0))
+
+    def _bands(self, obs):
+        hour, day = self._get_hour_and_day(obs)
+        scheduled = day < 5 and self.morning_start_hour <= hour < self.evening_start_hour
+        now = self._read(obs, "comfort_mode_now", scheduled) > 0.5
+        soon = self._read(obs, "comfort_mode_soon", 0.0) > 0.5
+        fallback = self.comfort_temp_window if now or soon else self.eco_temp_window
+        low, high = [], []
+        for vav_id, _, _ in self._zones:
+            lo, hi = self._zone_band(obs, vav_id, *fallback)
+            if soon or now != scheduled:
+                lo, hi = fallback
+            low.append(lo)
+            high.append(hi)
+        low, high = np.asarray(low), np.asarray(high)
+        margin = np.minimum(0.1, (high - low) * 0.2)
+        return low + margin, high - margin
+
+    @staticmethod
+    def _features(temperature, outside, mass):
+        return np.stack((np.ones_like(temperature),
+                                np.clip((outside - temperature) / 20.0, -5, 5),
+                                np.clip((mass - temperature) / 5.0, -5, 5)), axis=-1)
+
+    def _drift(self, temperature, outside, mass):
+        features = self._features(temperature, outside, mass)
+        return np.clip(np.sum(features * self._model[:, :3], axis=1), -5.0, 5.0)
+
+    def _predict(self, temperature, outside, mass, flow, supply, reheat):
+        drift = self._drift(temperature, outside, mass)
+        gain = self._model[:, 3]
+        conductance = self.AIR_CAPACITY * flow / 1000.0
+        result = (temperature + drift + gain * (conductance * supply + reheat / 1000.0))
+        result /= 1.0 + gain * conductance
+        return np.clip(result, temperature - 10.0, temperature + 10.0)
+
+    def _learn(self, observed, valid):
+        if len(self._history) <= self.OBSERVATION_DELAY:
+            return
+        record = self._history[-(self.OBSERVATION_DELAY + 1)]
+        # The prior observation is the measured start of the transition once
+        # its delayed label arrives. Do not train against our own state estimate.
+        state = self._last_observed if self._last_observed is not None else record["temperature"]
+        thermal_kw = (self.AIR_CAPACITY * record["flow"] * (record["supply"] - observed)
+                      + record["reheat"]) / 1000.0
+        features = np.column_stack((self._features(state, record["outside"], record["mass"]),
+                                    np.clip(thermal_kw, -100.0, 100.0)))
+        delta = observed - state
+        valid = valid & record["valid"] & (np.abs(delta) < 15.0)
+        if not np.any(valid):
+            return
+        x, covariance = features[valid], self._covariance[valid]
+        px = np.einsum("nij,nj->ni", covariance, x)
+        denominator = self.FORGETTING + np.sum(x * px, axis=1)
+        weight = px / denominator[:, None]
+        error = np.clip(delta[valid] - np.sum(self._model[valid] * x, axis=1), -3.0, 3.0)
+        updated = self._model[valid] + weight * error[:, None]
+        self._model[valid] = np.clip(updated, [-2, 0, 0, 0.02], [2, 2, 2, 2])
+        covariance = (covariance - weight[:, :, None] * px[:, None, :]) / self.FORGETTING
+        self._covariance[valid] = (covariance + covariance.transpose(0, 2, 1)) * 0.5
+        self._covariance[valid] += np.eye(4) * 1e-8
+        # These errors compare forecasts to observations only after labels arrive.
+        forecast_error = np.abs(record["prediction"][valid] - observed[valid]).mean()
+        persistence = record.get("observation", state)
+        persistence_error = np.abs(persistence[valid] - observed[valid]).mean()
+        self.prediction_count += 1
+        rate = 1.0 / self.prediction_count
+        self.prediction_mae += rate * (forecast_error - self.prediction_mae)
+        self.persistence_mae += rate * (persistence_error - self.persistence_mae)
+
+    def _horizon_cost(self, group, temperature, outside, water, low, high, drift,
+                      flow, sat, pressure, recirc, valve):
+        """Sum comfort and power costs for each held-command candidate.
+
+        Simulated states are local: planning must not change learning history
+        or the live mass estimate. Zero flow/valves/pressure also score off.
+        """
+        state = np.broadcast_to(temperature, flow.shape).copy()
+        mass = np.broadcast_to(self._mass_temperature[group], flow.shape).copy()
+        model = self._model[group]
+        conductance = self.AIR_CAPACITY * flow
+        gain = model[:, 3]
+        total_flow = flow.sum(axis=1)
+        fan = total_flow * pressure * (2 - recirc) / 0.9
+        cost = np.zeros(len(flow))
+        for step in range(self.PREDICTION_HORIZON):
+            if step:
+                features = self._features(state, outside, mass)
+                drift = np.clip(np.sum(features * model[:, :3], axis=-1), -5, 5)
+            inside = np.average(state, axis=1, weights=self._areas[group])
+            mixed = recirc * inside + (1 - recirc) * outside
+            supply = np.minimum(mixed, sat)
+            capacity = self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
+            reheat = np.minimum(valve * capacity[:, None], conductance * np.maximum(
+                np.minimum(self.MAX_DISCHARGE_K, water) - supply[:, None], 0))
+            state = (state + drift + gain * (
+                conductance * supply[:, None] + reheat) / 1000) / (
+                1 + gain * conductance / 1000)
+            violation = np.maximum(low - state, 0) + np.maximum(state - high, 0)
+            comfort = self.COMFORT_WEIGHT * np.sum(violation + 2 * violation**2, axis=1)
+            cooling = total_flow * self.AIR_CAPACITY * np.maximum(mixed - supply, 0) / 3.5
+            cost += comfort + fan + cooling + 0.35 * reheat.sum(axis=1)
+            mass = 0.98 * mass + 0.02 * state
+        return cost
+
+    def _choose_ahu(self, ctrl, group, temperature, outside, water, low, high, max_flow,
+                    drift, obs):
+        t, free, gain = temperature[group], drift[group], self._model[group, 3]
+        lo, hi = low[group], high[group]
+        # Do not request recovery of a large excursion in a single 5-minute step.
+        heating_target = np.minimum(lo, t + 2.0)
+        cooling_target = np.maximum(hi, t - 2.0)
+        heating_kw = np.maximum(heating_target - t - free, 0.0) / gain
+        cooling_kw = np.maximum(t + free - cooling_target, 0.0) / gain
+        inside = float(np.average(t, weights=self._areas[group]))
+        targets = np.linspace(285.0, 305.0, 6)
+        sat = np.repeat(targets, 4)
+        optimal_mix = np.clip((targets - outside) / max(inside - outside, 0.01), 0, 0.7)
+        recirc = np.column_stack((np.zeros(6), np.full(6, 0.35), np.full(6, 0.7),
+                                  optimal_mix)).ravel()
+        mixed = recirc * inside + (1.0 - recirc) * outside
+        supply = np.minimum(mixed, sat)
+        cool_flow = cooling_kw[None, :] * 1000 / (
+            self.AIR_CAPACITY * np.maximum(cooling_target[None, :] - supply[:, None], 0.2))
+        warmest = np.minimum(self.MAX_DISCHARGE_K, water)
+        heat_flow = heating_kw[None, :] * 1000 / (
+            self.AIR_CAPACITY * np.maximum(warmest - heating_target[None, :], 0.2))
+        water_capacity = self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
+        # Beyond this flow the fully open coil cannot lift the stream to its
+        # useful discharge temperature: more cold air can reduce net heating.
+        useful_heat_flow = water_capacity[:, None] / (
+            self.AIR_CAPACITY * np.maximum(warmest - supply[:, None], 0.2))
+        heat_flow = np.minimum(heat_flow, useful_heat_flow)
+        requested = np.maximum(cool_flow, heat_flow)
+        fraction = np.max(requested / max_flow[None, :], axis=1)
+        pressure = np.clip(self.DESIGN_PRESSURE * fraction**2,
+                           self.MIN_PRESSURE, self.DESIGN_PRESSURE)
+        pressure_ratio = np.sqrt(pressure / self.DESIGN_PRESSURE)
+        damper = np.clip(requested / (max_flow[None, :] * pressure_ratio[:, None]), 0.1, 1)
+        flow = damper * max_flow[None, :] * pressure_ratio[:, None]
+        ahu_max = self._read(obs, f"ahs_{ctrl['ahu_id']}_supply_air_flowrate_setpoint",
+                             max_flow.sum())
+        flow *= np.minimum(1.0, max(0.01, ahu_max) / np.maximum(flow.sum(axis=1), 1e-9))[:, None]
+        conductance = self.AIR_CAPACITY * flow
+        wanted = np.maximum(heating_kw[None, :] * 1000
+                            + conductance * (heating_target[None, :] - supply[:, None]), 0)
+        reheat = np.minimum(wanted, water_capacity[:, None])
+        reheat = np.minimum(reheat, conductance * np.maximum(warmest - supply[:, None], 0))
+        valve = np.clip(reheat / np.maximum(water_capacity[:, None], 1e-9), 0, 1)
+        cost = self._horizon_cost(group, t, outside, water, lo, hi, free,
+                                  flow, sat, pressure, recirc, valve)
+        best = int(np.argmin(cost))
+        off_cost = self._horizon_cost(
+            group, t, outside, water, lo, hi, free, np.zeros((1, len(group))),
+            np.array([305.0]), np.zeros(1), np.array([0.7]), np.zeros((1, len(group))))[0]
+        if off_cost <= cost[best]:
+            return {"run": False, "flow": np.zeros(len(group)), "supply": inside,
+                    "reheat": np.zeros(len(group)), "damper": np.full(len(group), 0.1),
+                    "valve": np.zeros(len(group)), "sat": 305.0, "pressure": 0.0,
+                    "recirc": 0.7}
+        return {"run": True, "flow": flow[best], "supply": supply[best],
+                "reheat": reheat[best], "damper": damper[best], "valve": valve[best],
+                "sat": sat[best], "pressure": pressure[best], "recirc": recirc[best]}
+
+    def get_action(self, obs):
+        continuous = np.full(self.n_continuous, -1.0, dtype=np.float32)
+        discrete = np.zeros(self.n_discrete, dtype=np.int32)
+        if not self._zone_count:
+            return {"continuous_action": continuous, "discrete_action": discrete}
+        measured = np.array([self._denormalize_zone_temp(obs[index])
+                             for _, index, _ in self._zones])
+        valid = np.isfinite(measured) & (measured > 200) & (measured < 360)
+        fallback = self._last_observed if self._last_observed is not None else np.full_like(measured, 295.0)
+        observed = np.where(valid, measured, fallback)
+        if self._mass_temperature is None:
+            self._mass_temperature = observed.copy()
+        self._learn(observed, valid)
+        outside = np.full(self._zone_count, float(observed.mean()))
+        for ctrl, group in zip(self.ahu_controllers, self._groups):
+            if len(group):
+                outside[group] = np.clip(self._read(obs, ctrl.get("oat_idx"), observed[group].mean()), 200, 340)
+        temperature = observed.copy()
+        if self._history and self.OBSERVATION_DELAY:
+            previous = self._history[-1]
+            temperature = self._predict(observed, previous["outside"], previous["mass"],
+                                        previous["flow"], previous["supply"], previous["reheat"])
+        self.last_current_estimate = temperature.copy()
+        self._mass_temperature = 0.98 * self._mass_temperature + 0.02 * temperature
+        low, high = self._bands(obs)
+        drift = self._drift(temperature, outside, self._mass_temperature)
+        water = np.clip(self._read(obs, self._water_sensor, 340.0), 280, 360)
+        capacities = np.array([max(0.01, self._read(obs, f"{zone}_supply_air_flowrate_setpoint", 2.0))
+                               for zone, _, _ in self._zones])
+        flow, supply, reheat = np.zeros(self._zone_count), temperature.copy(), np.zeros(self._zone_count)
+        any_heating = False
+        for ctrl, group in zip(self.ahu_controllers, self._groups):
+            if not len(group):
+                continue
+            plan = self._choose_ahu(ctrl, group, temperature, float(outside[group].mean()),
+                                    water, low, high, capacities[group], drift, obs)
+            discrete[ctrl["run_discrete_idx"]] = int(plan["run"])
+            flow[group], supply[group], reheat[group] = plan["flow"], plan["supply"], plan["reheat"]
+            for key, field, value, bounds in [
+                ("temp_idx", "supply_air_temperature_setpoint", plan["sat"], (285, 305)),
+                ("pressure_idx", "supply_air_static_pressure_setpoint", plan["pressure"], (0, 2000)),
+                ("recirc_idx", "recirculation_percentage_command", plan["recirc"], (0, 1)),
+            ]:
+                index = ctrl.get(key)
+                if index is not None:
+                    continuous[index] = self._encode(f"{ctrl['ahu_id']}_{field}", value, *bounds)
+            for j, zone_index in enumerate(group):
+                zone, _, actions = self._zones[zone_index]
+                for field, value in [("supply_air_damper_percentage_command", plan["damper"][j]),
+                                     ("reheat_valve_percentage_command", plan["valve"][j])]:
+                    index = actions.get(field)
+                    if index is not None:
+                        continuous[index] = self._encode(f"{zone}_{field}", value, 0, 1)
+            # A group can need reheat even when its hottest zone drives cooling.
+            any_heating |= bool(plan["run"] and (np.any(plan["valve"] > 1e-6)
+                                                 or np.any(temperature[group] + drift[group] < low[group])))
+        if self.water_temp_idx is not None:
+            continuous[self.water_temp_idx] = self._encode("supply_water_temperature_setpoint",
+                                                          345.0 if any_heating else 310.0, 310, 350)
+        if self.water_pressure_idx is not None:
+            continuous[self.water_pressure_idx] = self._encode("differential_pressure_setpoint",
+                                                              20.0 if any_heating else 0.0, 0, 20)
+        if 0 <= self.water_discrete_idx < self.n_discrete:
+            discrete[self.water_discrete_idx] = int(any_heating)
+        prediction = self._predict(temperature, outside, self._mass_temperature, flow, supply, reheat)
+        self.last_prediction = prediction.copy()
+        self._history.append({"temperature": temperature.copy(), "observation": observed.copy(),
+                              "outside": outside.copy(),
+                              "mass": self._mass_temperature.copy(), "flow": flow,
+                              "supply": supply, "reheat": reheat, "prediction": prediction,
+                              "valid": valid.copy()})
+        self._last_observed = observed.copy()
+        self._step += 1
+        return {"continuous_action": continuous, "discrete_action": discrete}
+
+    def diagnostics(self):
+        return {"zones": self._zone_count, "steps": self._step,
+                "prediction_horizon_steps": self.PREDICTION_HORIZON,
+                "labeled_predictions": self.prediction_count,
+                "forecast_mae_K": float(self.prediction_mae), "persistence_mae_K": float(self.persistence_mae),
+                "mean_thermal_gain_K_per_kW_step": float(self._model[:, 3].mean())
+                if self._zone_count else 0.0}
