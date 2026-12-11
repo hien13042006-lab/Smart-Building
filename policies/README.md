@@ -22,9 +22,8 @@ Standalone Python policy files grouped by policy class lineage and numbered sequ
 
 | File | Origin | `scriptVersionId` | Lines | `atlanta_2` Total Reward | Key Change |
 |---|---|---|---:|---:|---|
-| [`PIDWaterResetPolicy_v01.py`](./PIDWaterResetPolicy_v01.py) | `smart-buiding` V4 | `373872152` | 447 | `-163.9004` | Forecast-driven `PIDWaterResetPolicy` + `_ResidualQLearner` |
-| [`PIDWaterResetPolicy_v02.py`](./PIDWaterResetPolicy_v02.py) | `smart-buiding` V6 | `373899096` | 15 | `-143.9000` | Pure `PIDWaterResetPolicy` baseline with `USE_SENSOR_BAND = True` |
-| [`PIDWaterResetPolicy_v03.py`](./PIDWaterResetPolicy_v03.py) | `smart-buiding` V7 | `374217721` | 285 | `-163.9004` | Forecast-driven `PIDWaterResetPolicy` without `_ResidualQLearner` |
+| [`PIDWaterResetPolicy_v01.py`](./PIDWaterResetPolicy_v01.py) | `smart-buiding` V6 | `373899096` | 15 | `-143.9000` | Pure `PIDWaterResetPolicy` baseline with `USE_SENSOR_BAND = True` |
+| [`PIDWaterResetPolicy_v02.py`](./PIDWaterResetPolicy_v02.py) | `smart-buiding` V7 | `374217721` | 285 | `-163.9004` | Forecast-driven `PIDWaterResetPolicy` without `_ResidualQLearner` |
 
 ## 3. `HeatBalanceDispatchPolicy` (3 Versions)
 
