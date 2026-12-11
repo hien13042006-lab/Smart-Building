@@ -24,6 +24,8 @@ class TransferPolicy(PIDWorstZonePolicy):
     RESIDUAL_RATE = 0.2  # Fast disturbance estimate, separate from RLS.
     RESIDUAL_LIMIT_K = 1.0  # Maximum drift correction in K per step.
     PRECONDITION_HOURS = 1.0
+    USE_CLIMATE_REGIME = True
+    HOT_REHEAT_RESERVE_K = 0.1
 
     @property
     def name(self):
@@ -65,6 +67,28 @@ class TransferPolicy(PIDWorstZonePolicy):
         self.last_prediction = np.zeros(n)
         self.last_current_estimate = np.zeros(n)
         self._step = 0
+        self._outdoor_history = deque(maxlen=288)
+        self._climate_regime = "MILD_SWING"
+
+    def _detect_climate(self, outside_temp):
+        """Classify the last day of observations; require two hours of data."""
+        self._outdoor_history.append(float(outside_temp))
+        if not self.USE_CLIMATE_REGIME:
+            return "MILD_SWING"
+        if len(self._outdoor_history) < 24:
+            return self._climate_regime
+        temperatures = np.asarray(self._outdoor_history)
+        if temperatures.min() > 291.15 and temperatures.mean() > 294.15:
+            return "TROPICAL_HOT"
+        if temperatures.min() < 265.15:
+            return "ARCTIC_COLD"
+        return "MILD_SWING"
+
+    def _reheat_allowed(self, temperature, drift, low):
+        """In hot weather, reserve reheat for zones near their lower bound."""
+        if self._climate_regime != "TROPICAL_HOT":
+            return np.ones_like(temperature, dtype=bool)
+        return np.minimum(temperature, temperature + drift) < low + self.HOT_REHEAT_RESERVE_K
 
     def _zone_areas(self, zone_map):
         areas = np.full(self._zone_count, 60.0)
@@ -213,6 +237,7 @@ class TransferPolicy(PIDWorstZonePolicy):
                     drift, obs):
         t, free, gain = temperature[group], drift[group], self._model[group, 3]
         lo, hi = low[group], high[group]
+        reheat_allowed = self._reheat_allowed(t, free, lo)
         # Do not request recovery of a large excursion in a single 5-minute step.
         heating_target = np.minimum(lo, t + 2.0)
         cooling_target = np.maximum(hi, t - 2.0)
@@ -239,10 +264,13 @@ class TransferPolicy(PIDWorstZonePolicy):
         useful_heat_flow = water_capacity[:, None] / (
             self.AIR_CAPACITY * np.maximum(warmest - supply[:, None], 0.2))
         heat_flow = np.minimum(heat_flow, useful_heat_flow)
+        heat_flow = np.where(reheat_allowed[None, :], heat_flow, 0.0)
         requested = np.maximum(cool_flow, heat_flow)
         fraction = np.max(requested / max_flow[None, :], axis=1)
         pressure = np.clip(self.DESIGN_PRESSURE * fraction**2,
                            self.MIN_PRESSURE, self.DESIGN_PRESSURE)
+        if not np.any(cooling_kw > 0.0):
+            pressure = np.full_like(pressure, self.MIN_PRESSURE)
         pressure_ratio = np.sqrt(pressure / self.DESIGN_PRESSURE)
         damper = np.clip(requested / (max_flow[None, :] * pressure_ratio[:, None]), 0.1, 1)
         flow = damper * max_flow[None, :] * pressure_ratio[:, None]
@@ -259,6 +287,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         conductance = self.AIR_CAPACITY * flow
         wanted = np.maximum(heating_kw[None, :] * 1000
                             + conductance * (heating_target[None, :] - supply[:, None]), 0)
+        wanted = np.where(reheat_allowed[None, :], wanted, 0.0)
         reheat = np.minimum(wanted, water_capacity[:, None])
         reheat = np.minimum(reheat, conductance * np.maximum(warmest - supply[:, None], 0))
         valve = np.clip(reheat / np.maximum(water_capacity[:, None], 1e-9), 0, 1)
@@ -302,6 +331,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         for ctrl, group in zip(self.ahu_controllers, self._groups):
             if len(group):
                 outside[group] = np.clip(self._read(obs, ctrl.get("oat_idx"), observed[group].mean()), 200, 340)
+        self._climate_regime = self._detect_climate(float(outside.mean()))
         temperature = observed.copy()
         if self._history and self.OBSERVATION_DELAY:
             previous = self._history[-1]
@@ -340,7 +370,9 @@ class TransferPolicy(PIDWorstZonePolicy):
                         continuous[index] = self._encode(f"{zone}_{field}", value, 0, 1)
             # A group can need reheat even when its hottest zone drives cooling.
             any_heating |= bool(plan["run"] and (np.any(plan["valve"] > 1e-6)
-                                                 or np.any(temperature[group] + drift[group] < low[group])))
+                                                 or np.any(
+                                                     self._reheat_allowed(temperature[group], drift[group], low[group])
+                                                     & (temperature[group] + drift[group] < low[group]))))
         if self.water_temp_idx is not None:
             continuous[self.water_temp_idx] = self._encode("supply_water_temperature_setpoint",
                                                           345.0 if any_heating else 310.0, 310, 350)
