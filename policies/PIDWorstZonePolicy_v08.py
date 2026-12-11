@@ -24,13 +24,8 @@ class TransferPolicy(PIDWorstZonePolicy):
     RESIDUAL_RATE = 0.2  # Fast disturbance estimate, separate from RLS.
     RESIDUAL_LIMIT_K = 1.0  # Maximum drift correction in K per step.
     PRECONDITION_HOURS = 1.0
-    EMPTY_ECO_RELAX_K = 2.0
-    RECOVERY_RESERVE_HOURS = 0.25
-    RECOVERY_MIN_SAMPLES = 24
-    RECOVERY_MAX_ERROR_K = 0.1
-    # Environment defaults to raw occupancy (constant 0). Override this if a
-    # gateway uses a different occupancy transform and omits it from metadata.
-    OCCUPANCY_NORMALIZATION_CONSTANT = 0.0
+    USE_CLIMATE_REGIME = True
+    HOT_REHEAT_RESERVE_K = 0.1
 
     @property
     def name(self):
@@ -72,10 +67,28 @@ class TransferPolicy(PIDWorstZonePolicy):
         self.last_prediction = np.zeros(n)
         self.last_current_estimate = np.zeros(n)
         self._step = 0
-        self._recovery_samples = np.zeros(n, dtype=int)
-        self._recovery_error = np.full(n, self.RECOVERY_MAX_ERROR_K)
-        self._eco_relaxed = np.zeros(len(getattr(self, "_groups", [])), dtype=bool)
-        self._eco_recovering = self._eco_relaxed.copy()
+        self._outdoor_history = deque(maxlen=288)
+        self._climate_regime = "MILD_SWING"
+
+    def _detect_climate(self, outside_temp):
+        """Classify the last day of observations; require two hours of data."""
+        self._outdoor_history.append(float(outside_temp))
+        if not self.USE_CLIMATE_REGIME:
+            return "MILD_SWING"
+        if len(self._outdoor_history) < 24:
+            return self._climate_regime
+        temperatures = np.asarray(self._outdoor_history)
+        if temperatures.min() > 291.15 and temperatures.mean() > 294.15:
+            return "TROPICAL_HOT"
+        if temperatures.min() < 265.15:
+            return "ARCTIC_COLD"
+        return "MILD_SWING"
+
+    def _reheat_allowed(self, temperature, drift, low):
+        """In hot weather, reserve reheat for zones near their lower bound."""
+        if self._climate_regime != "TROPICAL_HOT":
+            return np.ones_like(temperature, dtype=bool)
+        return np.minimum(temperature, temperature + drift) < low + self.HOT_REHEAT_RESERVE_K
 
     def _zone_areas(self, zone_map):
         areas = np.full(self._zone_count, 60.0)
@@ -145,110 +158,6 @@ class TransferPolicy(PIDWorstZonePolicy):
         margin = np.minimum(0.1, (high - low) * 0.2)
         return low + margin, high - margin
 
-    def _hours_to_comfort(self, obs):
-        """Next weekday start from the public clock; holidays are conservative."""
-        angle = np.arctan2(obs[self.hod_sin_index], obs[self.hod_cos_index])
-        hour = float((24.0 * angle / (2.0 * np.pi)) % 24.0)
-        day_angle = np.arctan2(obs[self.dow_sin_index], obs[self.dow_cos_index])
-        day = int(np.rint((7.0 * day_angle / (2.0 * np.pi)) % 7.0)) % 7
-        for offset in range(8):
-            remaining = offset * 24.0 + self.morning_start_hour - hour
-            if remaining >= -1e-6 and (day + offset) % 7 < 5:
-                return max(0.0, remaining)
-        return 0.0
-
-    def _can_recover(self, ctrl, group, start, outside, water, capacities,
-                     low, high, obs, steps):
-        """Roll out the real action selector, holding current weather/water fixed."""
-        temperature = start.copy()
-        mass = self._mass_temperature.copy()
-        # Test widened bounds with equally cold/hot fabric, not a warm prior.
-        mass[group] = start[group]
-        flow = np.zeros(self._zone_count)
-        reheat = np.zeros(self._zone_count)
-        for step in range(steps + 1):
-            if np.all((temperature[group] >= low[group] - 1e-6)
-                      & (temperature[group] <= high[group] + 1e-6)):
-                return True
-            if step == steps:
-                break
-            drift = self._drift(temperature, outside, mass)
-            plan = self._choose_ahu(ctrl, group, temperature, float(outside[group].mean()),
-                                    water, low, high, capacities[group], drift, obs)
-            flow[group], reheat[group] = plan["flow"], plan["reheat"]
-            supply = temperature.copy()
-            supply[group] = plan["supply"]
-            temperature = self._predict(temperature, outside, mass, flow, supply, reheat)
-            if not np.all(np.isfinite(temperature[group])):
-                return False
-            mass = 0.98 * mass + 0.02 * temperature
-        return False
-
-    def _empty_eco_bands(self, obs, low, high, temperature, outside, water, capacities, valid):
-        """Widen eco only with known vacancy and a reliable, feasible recovery."""
-        hour, day = self._get_hour_and_day(obs)
-        scheduled = day < 5 and self.morning_start_hour <= hour < self.evening_start_hour
-        now = self._read(obs, "comfort_mode_now", scheduled) > 0.5
-        soon = self._read(obs, "comfort_mode_soon", 0.0) > 0.5
-        if now:
-            self._eco_relaxed[:] = False
-            self._eco_recovering[:] = False
-            return low, high
-
-        # Occupancy has its own transform, separate from standard normalization.
-        # Prefer supplied metadata; otherwise use the Environment default.
-        index = self._fields.get("num_occupants")
-        scale = self.metadata.get("occupancy_normalization_constant",
-                                  self.OCCUPANCY_NORMALIZATION_CONSTANT)
-        empty = False
-        if index is not None and scale is not None:
-            count = float(obs[index]) * (float(scale) + 1.0) + float(scale)
-            empty = np.isfinite(count) and abs(count) <= 1e-5
-
-        ready = (valid & (self._recovery_samples >= self.RECOVERY_MIN_SAMPLES)
-                 & np.isfinite(self._recovery_error)
-                 & (self._recovery_error <= self.RECOVERY_MAX_ERROR_K))
-        remaining = self._hours_to_comfort(obs)
-        # At most one hour of recovery is trusted, with 15 minutes kept spare.
-        budget = min(self.PRECONDITION_HOURS - self.RECOVERY_RESERVE_HOURS,
-                     remaining - self.RECOVERY_RESERVE_HOURS)
-        steps = max(0, int(np.floor(budget * 12.0 + 1e-6)))
-        reserve = 0.1 + np.minimum(self._recovery_error, self.RECOVERY_MAX_ERROR_K)
-        comfort_low = np.full(self._zone_count, self.comfort_temp_window[0]) + reserve
-        comfort_high = np.full(self._zone_count, self.comfort_temp_window[1]) - reserve
-        low, high = low.copy(), high.copy()
-        for i, (ctrl, group) in enumerate(zip(self.ahu_controllers, self._groups)):
-            if not len(group):
-                continue
-            recoverable = empty and np.all(ready[group]) and steps > 0
-            if self._eco_relaxed[i]:
-                if (self._eco_recovering[i] or not recoverable
-                        or not self._can_recover(ctrl, group, temperature, outside, water,
-                                                capacities, comfort_low, comfort_high, obs, steps)):
-                    # Once recovery starts, hold it until comfort mode begins.
-                    low[group] = np.maximum(low[group], comfort_low[group])
-                    high[group] = np.minimum(high[group], comfort_high[group])
-                    self._eco_recovering[i] = True
-                    continue
-            if soon or not recoverable:
-                continue
-            cold, hot = temperature.copy(), temperature.copy()
-            cold[group] = np.minimum(temperature[group], low[group] - self.EMPTY_ECO_RELAX_K)
-            hot[group] = np.maximum(temperature[group], high[group] + self.EMPTY_ECO_RELAX_K)
-            cold_ok = self._can_recover(ctrl, group, cold, outside, water, capacities,
-                                        comfort_low, comfort_high, obs, steps)
-            hot_ok = self._can_recover(ctrl, group, hot, outside, water, capacities,
-                                       comfort_low, comfort_high, obs, steps)
-            # Heating and cooling can have different recovery limits. A failed
-            # hot-side check must not prevent a feasible colder night setback.
-            if cold_ok:
-                low[group] -= self.EMPTY_ECO_RELAX_K
-            if hot_ok:
-                high[group] += self.EMPTY_ECO_RELAX_K
-            if cold_ok or hot_ok:
-                self._eco_relaxed[i] = True
-        return low, high
-
     @staticmethod
     def _features(temperature, outside, mass):
         return np.column_stack((np.ones_like(temperature),
@@ -305,9 +214,6 @@ class TransferPolicy(PIDWorstZonePolicy):
         self._residual[valid] += self.RESIDUAL_RATE * (target - self._residual[valid])
         # These errors compare forecasts to observations only after labels arrive.
         forecast_error = np.abs(record["prediction"][valid] - observed[valid]).mean()
-        zone_error = np.abs(record["prediction"][valid] - observed[valid])
-        self._recovery_error[valid] += 0.1 * (zone_error - self._recovery_error[valid])
-        self._recovery_samples[valid] += 1
         persistence = record.get("observation", state)
         persistence_error = np.abs(persistence[valid] - observed[valid]).mean()
         self.prediction_count += 1
@@ -331,6 +237,7 @@ class TransferPolicy(PIDWorstZonePolicy):
                     drift, obs):
         t, free, gain = temperature[group], drift[group], self._model[group, 3]
         lo, hi = low[group], high[group]
+        reheat_allowed = self._reheat_allowed(t, free, lo)
         # Do not request recovery of a large excursion in a single 5-minute step.
         heating_target = np.minimum(lo, t + 2.0)
         cooling_target = np.maximum(hi, t - 2.0)
@@ -357,10 +264,13 @@ class TransferPolicy(PIDWorstZonePolicy):
         useful_heat_flow = water_capacity[:, None] / (
             self.AIR_CAPACITY * np.maximum(warmest - supply[:, None], 0.2))
         heat_flow = np.minimum(heat_flow, useful_heat_flow)
+        heat_flow = np.where(reheat_allowed[None, :], heat_flow, 0.0)
         requested = np.maximum(cool_flow, heat_flow)
         fraction = np.max(requested / max_flow[None, :], axis=1)
         pressure = np.clip(self.DESIGN_PRESSURE * fraction**2,
                            self.MIN_PRESSURE, self.DESIGN_PRESSURE)
+        if not np.any(cooling_kw > 0.0):
+            pressure = np.full_like(pressure, self.MIN_PRESSURE)
         pressure_ratio = np.sqrt(pressure / self.DESIGN_PRESSURE)
         damper = np.clip(requested / (max_flow[None, :] * pressure_ratio[:, None]), 0.1, 1)
         flow = damper * max_flow[None, :] * pressure_ratio[:, None]
@@ -377,6 +287,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         conductance = self.AIR_CAPACITY * flow
         wanted = np.maximum(heating_kw[None, :] * 1000
                             + conductance * (heating_target[None, :] - supply[:, None]), 0)
+        wanted = np.where(reheat_allowed[None, :], wanted, 0.0)
         reheat = np.minimum(wanted, water_capacity[:, None])
         reheat = np.minimum(reheat, conductance * np.maximum(warmest - supply[:, None], 0))
         valve = np.clip(reheat / np.maximum(water_capacity[:, None], 1e-9), 0, 1)
@@ -420,6 +331,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         for ctrl, group in zip(self.ahu_controllers, self._groups):
             if len(group):
                 outside[group] = np.clip(self._read(obs, ctrl.get("oat_idx"), observed[group].mean()), 200, 340)
+        self._climate_regime = self._detect_climate(float(outside.mean()))
         temperature = observed.copy()
         if self._history and self.OBSERVATION_DELAY:
             previous = self._history[-1]
@@ -432,8 +344,6 @@ class TransferPolicy(PIDWorstZonePolicy):
         water = np.clip(self._read(obs, self._water_sensor, 340.0), 280, 360)
         capacities = np.array([max(0.01, self._read(obs, f"{zone}_supply_air_flowrate_setpoint", 2.0))
                                for zone, _, _ in self._zones])
-        low, high = self._empty_eco_bands(obs, low, high, temperature, outside,
-                                        water, capacities, valid)
         flow, supply, reheat = np.zeros(self._zone_count), temperature.copy(), np.zeros(self._zone_count)
         any_heating = False
         for ctrl, group in zip(self.ahu_controllers, self._groups):
@@ -460,7 +370,9 @@ class TransferPolicy(PIDWorstZonePolicy):
                         continuous[index] = self._encode(f"{zone}_{field}", value, 0, 1)
             # A group can need reheat even when its hottest zone drives cooling.
             any_heating |= bool(plan["run"] and (np.any(plan["valve"] > 1e-6)
-                                                 or np.any(temperature[group] + drift[group] < low[group])))
+                                                 or np.any(
+                                                     self._reheat_allowed(temperature[group], drift[group], low[group])
+                                                     & (temperature[group] + drift[group] < low[group]))))
         if self.water_temp_idx is not None:
             continuous[self.water_temp_idx] = self._encode("supply_water_temperature_setpoint",
                                                           345.0 if any_heating else 310.0, 310, 350)

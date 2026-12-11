@@ -270,7 +270,7 @@ class TransferPolicy(PIDWorstZonePolicy):
         total_flow = flow.sum(axis=1)
         fan = total_flow * pressure * (2 - recirc) / 0.9
         cooling = total_flow * self.AIR_CAPACITY * np.maximum(mixed - supply, 0) / 3.5
-        cost = comfort + fan + cooling + 0.35 * reheat.sum(axis=1)
+        cost = comfort + fan + cooling + 2 * reheat.sum(axis=1)
         best = int(np.argmin(cost))
         off_prediction = t + free
         off_violation = np.maximum(lo - off_prediction, 0) + np.maximum(off_prediction - hi, 0)
@@ -360,15 +360,3 @@ class TransferPolicy(PIDWorstZonePolicy):
         self._last_observed_valid = valid.copy()
         self._step += 1
         return {"continuous_action": continuous, "discrete_action": discrete}
-
-    def diagnostics(self):
-        return {"zones": self._zone_count, "steps": self._step,
-                "prediction_horizon_steps": 1,
-                "labeled_predictions": self.prediction_count,
-                "forecast_mae_K": float(self.prediction_mae), "persistence_mae_K": float(self.persistence_mae),
-                "mean_residual_K_per_step": float(self._residual.mean())
-                if self._zone_count else 0.0,
-                "mean_abs_residual_K_per_step": float(np.abs(self._residual).mean())
-                if self._zone_count else 0.0,
-                "mean_thermal_gain_K_per_kW_step": float(self._model[:, 3].mean())
-                if self._zone_count else 0.0}

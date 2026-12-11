@@ -26,6 +26,9 @@ class TransferPolicy(PIDWorstZonePolicy):
     PRECONDITION_HOURS = 1.0
     USE_CLIMATE_REGIME = True
     HOT_REHEAT_RESERVE_K = 0.1
+    SAT_STEP_K = 0.5
+    WATER_TARGET_RESERVE_K = 2.0
+    WATER_CAPACITY_HEADROOM = 0.95
 
     @property
     def name(self):
@@ -130,6 +133,58 @@ class TransferPolicy(PIDWorstZonePolicy):
         if bounds:
             low, high = bounds["min_native_value"], bounds["max_native_value"]
         return float(np.clip(2.0 * (value - low) / (high - low) - 1.0, -1.0, 1.0))
+
+    def _water_command(self, field, value, low, high):
+        """Round upward in float32, then decode the command actually sent."""
+        bounds = self._action_bounds.get(field)
+        if bounds:
+            low, high = bounds["min_native_value"], bounds["max_native_value"]
+        encoded = np.float32(self._encode(field, value, low, high))
+        decoded = low + (float(encoded) + 1.0) * (high - low) / 2.0
+        if decoded < np.clip(value, low, high) and encoded < 1.0:
+            encoded = np.nextafter(encoded, np.float32(1.0))
+            decoded = low + (float(encoded) + 1.0) * (high - low) / 2.0
+        return encoded, decoded
+
+    def _water_allocation(self, water, supply, flow, reheat):
+        """Reset pump pressure while preserving each coil's planned water flow."""
+        capacity = self.WATER_CAPACITY * np.maximum(water - supply, 0.0)
+        product = np.divide(reheat, capacity, out=np.zeros_like(reheat), where=capacity > 0)
+        product = np.clip(product, 0.0, np.sqrt(20.0))
+        pressure = min(20.0, float(np.max(product)) ** 2 * 1.00001)
+        if self.water_pressure_idx is None:
+            pressure = 20.0
+        pressure_command, pressure = self._water_command(
+            "differential_pressure_setpoint", pressure, 0, 20)
+        valves = product / np.sqrt(pressure) if pressure > 0 else np.zeros_like(product)
+        commands, actual_valves = [], []
+        for (zone, _, actions), valve in zip(self._zones, valves):
+            if actions.get("reheat_valve_percentage_command") is None:
+                valve = 0.0
+            command, actual = self._water_command(f"{zone}_reheat_valve_percentage_command", valve, 0, 1)
+            commands.append(command)
+            actual_valves.append(actual)
+        delivered = capacity * np.sqrt(pressure) * np.asarray(actual_valves)
+        delivered = np.minimum(delivered, self.AIR_CAPACITY * flow
+                               * np.maximum(np.minimum(self.MAX_DISCHARGE_K, water) - supply, 0))
+        return pressure_command, np.asarray(commands), delivered
+
+    def _required_water_target(self, temperature, drift, low, flow, supply, reheat, capacities):
+        """Include unmet recovery load, rather than only the water-limited heat."""
+        allowed = self._reheat_allowed(temperature, drift, low) & (flow > 0)
+        target = np.minimum(low, temperature + 2.0)
+        need = np.maximum(target - temperature - drift, 0) * 1000 / self._model[:, 3]
+        desired_flow = need / (self.AIR_CAPACITY * np.maximum(self.MAX_DISCHARGE_K - target, 0.2))
+        conductance = self.AIR_CAPACITY * np.maximum(flow, np.minimum(desired_flow, capacities))
+        wanted = np.maximum(need + conductance * (target - supply), 0)
+        wanted = np.minimum(wanted, conductance * np.maximum(self.MAX_DISCHARGE_K - supply, 0))
+        wanted = np.where(allowed, np.maximum(wanted, reheat), 0)
+        active = wanted > 1e-6
+        if not np.any(active):
+            return 310.0
+        required = supply + wanted / (self.WATER_CAPACITY * np.sqrt(20.0)
+                                     * self.WATER_CAPACITY_HEADROOM)
+        return float(np.clip(np.max(required[active]) + self.WATER_TARGET_RESERVE_K, 320, 350))
 
     def _bands(self, obs):
         hour, day = self._get_hour_and_day(obs)
@@ -246,10 +301,10 @@ class TransferPolicy(PIDWorstZonePolicy):
         # Seed allocation with the fully-open flow proportions. Each candidate
         # is evaluated below with its own final damper/pressure-derived flow.
         inside = float(self._return_temperature(t, max_flow, self._areas[group]))
-        targets = np.linspace(285.0, 305.0, 6)
+        targets = np.arange(285.0, 305.0 + self.SAT_STEP_K / 2, self.SAT_STEP_K)
         sat = np.repeat(targets, 4)
         optimal_mix = np.clip((targets - outside) / max(inside - outside, 0.01), 0, 0.7)
-        recirc = np.column_stack((np.zeros(6), np.full(6, 0.35), np.full(6, 0.7),
+        recirc = np.column_stack((np.zeros(len(targets)), np.full(len(targets), 0.35), np.full(len(targets), 0.7),
                                   optimal_mix)).ravel()
         mixed = recirc * inside + (1.0 - recirc) * outside
         supply = np.minimum(mixed, sat)
@@ -363,8 +418,7 @@ class TransferPolicy(PIDWorstZonePolicy):
                     continuous[index] = self._encode(f"{ctrl['ahu_id']}_{field}", value, *bounds)
             for j, zone_index in enumerate(group):
                 zone, _, actions = self._zones[zone_index]
-                for field, value in [("supply_air_damper_percentage_command", plan["damper"][j]),
-                                     ("reheat_valve_percentage_command", plan["valve"][j])]:
+                for field, value in [("supply_air_damper_percentage_command", plan["damper"][j])]:
                     index = actions.get(field)
                     if index is not None:
                         continuous[index] = self._encode(f"{zone}_{field}", value, 0, 1)
@@ -373,12 +427,17 @@ class TransferPolicy(PIDWorstZonePolicy):
                                                  or np.any(
                                                      self._reheat_allowed(temperature[group], drift[group], low[group])
                                                      & (temperature[group] + drift[group] < low[group]))))
+        water_target = self._required_water_target(temperature, drift, low, flow, supply, reheat, capacities)
+        pressure_command, valve_commands, reheat = self._water_allocation(water, supply, flow, reheat)
+        for (_, _, actions), command in zip(self._zones, valve_commands):
+            index = actions.get("reheat_valve_percentage_command")
+            if index is not None:
+                continuous[index] = command
         if self.water_temp_idx is not None:
             continuous[self.water_temp_idx] = self._encode("supply_water_temperature_setpoint",
-                                                          345.0 if any_heating else 310.0, 310, 350)
+                                                          water_target if any_heating else 310.0, 310, 350)
         if self.water_pressure_idx is not None:
-            continuous[self.water_pressure_idx] = self._encode("differential_pressure_setpoint",
-                                                              20.0 if any_heating else 0.0, 0, 20)
+            continuous[self.water_pressure_idx] = pressure_command
         if 0 <= self.water_discrete_idx < self.n_discrete:
             discrete[self.water_discrete_idx] = int(any_heating)
         prediction = self._predict(temperature, outside, self._mass_temperature, flow, supply, reheat)

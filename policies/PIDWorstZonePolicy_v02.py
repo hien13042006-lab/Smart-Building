@@ -8,7 +8,12 @@ from smart_buildings.baselines.pid_plus import PIDWorstZonePolicy
 
 
 class TransferPolicy(PIDWorstZonePolicy):
-    """Predict each zone, then minimize energy plus predicted band violations."""
+    """Score held HVAC commands over a short horizon, then replan each step.
+
+    Future outside/water temperatures and comfort bands are held at their
+    current values; room, thermal mass, return air and coil heat evolve.
+    Online learning and diagnostics still use one-step forecasts.
+    """
 
     USE_SENSOR_BAND = True
     AIR_CAPACITY = 1.2 * 1006.0  # J/(m3 K)
@@ -21,6 +26,7 @@ class TransferPolicy(PIDWorstZonePolicy):
     COMFORT_WEIGHT = 50000.0
     OBSERVATION_DELAY = 1  # Flexible simulator updates zone sensors before solving.
     FORGETTING = 0.995
+    PREDICTION_HORIZON = 3  # 15 minutes with the standard 300-second timestep.
 
     @property
     def name(self):
@@ -121,9 +127,9 @@ class TransferPolicy(PIDWorstZonePolicy):
 
     @staticmethod
     def _features(temperature, outside, mass):
-        return np.column_stack((np.ones_like(temperature),
+        return np.stack((np.ones_like(temperature),
                                 np.clip((outside - temperature) / 20.0, -5, 5),
-                                np.clip((mass - temperature) / 5.0, -5, 5)))
+                                np.clip((mass - temperature) / 5.0, -5, 5)), axis=-1)
 
     def _drift(self, temperature, outside, mass):
         features = self._features(temperature, outside, mass)
@@ -171,6 +177,41 @@ class TransferPolicy(PIDWorstZonePolicy):
         self.prediction_mae += rate * (forecast_error - self.prediction_mae)
         self.persistence_mae += rate * (persistence_error - self.persistence_mae)
 
+    def _horizon_cost(self, group, temperature, outside, water, low, high, drift,
+                      flow, sat, pressure, recirc, valve):
+        """Sum comfort and power costs for each held-command candidate.
+
+        Simulated states are local: planning must not change learning history
+        or the live mass estimate. Zero flow/valves/pressure also score off.
+        """
+        state = np.broadcast_to(temperature, flow.shape).copy()
+        mass = np.broadcast_to(self._mass_temperature[group], flow.shape).copy()
+        model = self._model[group]
+        conductance = self.AIR_CAPACITY * flow
+        gain = model[:, 3]
+        total_flow = flow.sum(axis=1)
+        fan = total_flow * pressure * (2 - recirc) / 0.9
+        cost = np.zeros(len(flow))
+        for step in range(self.PREDICTION_HORIZON):
+            if step:
+                features = self._features(state, outside, mass)
+                drift = np.clip(np.sum(features * model[:, :3], axis=-1), -5, 5)
+            inside = np.average(state, axis=1, weights=self._areas[group])
+            mixed = recirc * inside + (1 - recirc) * outside
+            supply = np.minimum(mixed, sat)
+            capacity = self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
+            reheat = np.minimum(valve * capacity[:, None], conductance * np.maximum(
+                np.minimum(self.MAX_DISCHARGE_K, water) - supply[:, None], 0))
+            state = (state + drift + gain * (
+                conductance * supply[:, None] + reheat) / 1000) / (
+                1 + gain * conductance / 1000)
+            violation = np.maximum(low - state, 0) + np.maximum(state - high, 0)
+            comfort = self.COMFORT_WEIGHT * np.sum(violation + 2 * violation**2, axis=1)
+            cooling = total_flow * self.AIR_CAPACITY * np.maximum(mixed - supply, 0) / 3.5
+            cost += comfort + fan + cooling + 0.35 * reheat.sum(axis=1)
+            mass = 0.98 * mass + 0.02 * state
+        return cost
+
     def _choose_ahu(self, ctrl, group, temperature, outside, water, low, high, max_flow,
                     drift, obs):
         t, free, gain = temperature[group], drift[group], self._model[group, 3]
@@ -215,19 +256,12 @@ class TransferPolicy(PIDWorstZonePolicy):
         reheat = np.minimum(wanted, water_capacity[:, None])
         reheat = np.minimum(reheat, conductance * np.maximum(warmest - supply[:, None], 0))
         valve = np.clip(reheat / np.maximum(water_capacity[:, None], 1e-9), 0, 1)
-        predicted = (t[None, :] + free[None, :] + gain[None, :] * (
-            conductance * supply[:, None] + reheat) / 1000)
-        predicted /= 1.0 + gain[None, :] * conductance / 1000
-        violation = np.maximum(lo[None, :] - predicted, 0) + np.maximum(predicted - hi[None, :], 0)
-        comfort = self.COMFORT_WEIGHT * np.sum(violation + 2 * violation**2, axis=1)
-        total_flow = flow.sum(axis=1)
-        fan = total_flow * pressure * (2 - recirc) / 0.9
-        cooling = total_flow * self.AIR_CAPACITY * np.maximum(mixed - supply, 0) / 3.5
-        cost = comfort + fan + cooling + 0.35 * reheat.sum(axis=1)
+        cost = self._horizon_cost(group, t, outside, water, lo, hi, free,
+                                  flow, sat, pressure, recirc, valve)
         best = int(np.argmin(cost))
-        off_prediction = t + free
-        off_violation = np.maximum(lo - off_prediction, 0) + np.maximum(off_prediction - hi, 0)
-        off_cost = self.COMFORT_WEIGHT * np.sum(off_violation + 2 * off_violation**2)
+        off_cost = self._horizon_cost(
+            group, t, outside, water, lo, hi, free, np.zeros((1, len(group))),
+            np.array([305.0]), np.zeros(1), np.array([0.7]), np.zeros((1, len(group))))[0]
         if off_cost <= cost[best]:
             return {"run": False, "flow": np.zeros(len(group)), "supply": inside,
                     "reheat": np.zeros(len(group)), "damper": np.full(len(group), 0.1),
@@ -314,6 +348,7 @@ class TransferPolicy(PIDWorstZonePolicy):
 
     def diagnostics(self):
         return {"zones": self._zone_count, "steps": self._step,
+                "prediction_horizon_steps": self.PREDICTION_HORIZON,
                 "labeled_predictions": self.prediction_count,
                 "forecast_mae_K": float(self.prediction_mae), "persistence_mae_K": float(self.persistence_mae),
                 "mean_thermal_gain_K_per_kW_step": float(self._model[:, 3].mean())

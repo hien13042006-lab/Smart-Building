@@ -23,6 +23,7 @@ class TransferPolicy(PIDWorstZonePolicy):
     FORGETTING = 0.995
     RESIDUAL_RATE = 0.2  # Fast disturbance estimate, separate from RLS.
     RESIDUAL_LIMIT_K = 1.0  # Maximum drift correction in K per step.
+    PRECONDITION_HOURS = 1.0
 
     @property
     def name(self):
@@ -120,6 +121,16 @@ class TransferPolicy(PIDWorstZonePolicy):
             low.append(lo)
             high.append(hi)
         low, high = np.asarray(low), np.asarray(high)
+        if soon and not now:
+            # Keep minutes: the inherited schedule helper rounds down to hours.
+            angle = np.arctan2(obs[self.hod_sin_index], obs[self.hod_cos_index])
+            precise_hour = float((24.0 * angle / (2.0 * np.pi)) % 24.0)
+            remaining = (self.morning_start_hour - precise_hour) % 24.0
+            progress = float(np.clip(1.0 - remaining / self.PRECONDITION_HOURS, 0.0, 1.0))
+            eco_low, eco_high = self.eco_temp_window
+            comfort_low, comfort_high = self.comfort_temp_window
+            low = np.full_like(low, eco_low + progress * (comfort_low - eco_low), dtype=float)
+            high = np.full_like(high, eco_high + progress * (comfort_high - eco_high), dtype=float)
         margin = np.minimum(0.1, (high - low) * 0.2)
         return low + margin, high - margin
 

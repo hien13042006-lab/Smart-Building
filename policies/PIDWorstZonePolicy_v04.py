@@ -186,6 +186,18 @@ class TransferPolicy(PIDWorstZonePolicy):
         self.prediction_mae += rate * (forecast_error - self.prediction_mae)
         self.persistence_mae += rate * (persistence_error - self.persistence_mae)
 
+    @staticmethod
+    def _return_temperature(temperature, flow, areas):
+        """Mix extracted zone air by flow; use area weights only with no flow.
+
+        A shared AHU flow cap scales every zone equally, so capped and uncapped
+        flows give the same return temperature, as in the simulator.
+        """
+        total = np.sum(flow, axis=-1)
+        fallback = float(np.average(temperature, weights=areas))
+        return np.divide(np.sum(flow * temperature, axis=-1), total,
+                         out=np.full_like(total, fallback, dtype=float), where=total > 0)
+
     def _choose_ahu(self, ctrl, group, temperature, outside, water, low, high, max_flow,
                     drift, obs):
         t, free, gain = temperature[group], drift[group], self._model[group, 3]
@@ -195,7 +207,9 @@ class TransferPolicy(PIDWorstZonePolicy):
         cooling_target = np.maximum(hi, t - 2.0)
         heating_kw = np.maximum(heating_target - t - free, 0.0) / gain
         cooling_kw = np.maximum(t + free - cooling_target, 0.0) / gain
-        inside = float(np.average(t, weights=self._areas[group]))
+        # Seed allocation with the fully-open flow proportions. Each candidate
+        # is evaluated below with its own final damper/pressure-derived flow.
+        inside = float(self._return_temperature(t, max_flow, self._areas[group]))
         targets = np.linspace(285.0, 305.0, 6)
         sat = np.repeat(targets, 4)
         optimal_mix = np.clip((targets - outside) / max(inside - outside, 0.01), 0, 0.7)
@@ -224,6 +238,13 @@ class TransferPolicy(PIDWorstZonePolicy):
         ahu_max = self._read(obs, f"ahs_{ctrl['ahu_id']}_supply_air_flowrate_setpoint",
                              max_flow.sum())
         flow *= np.minimum(1.0, max(0.01, ahu_max) / np.maximum(flow.sum(axis=1), 1e-9))[:, None]
+        # Flow depends on the provisional supply used for allocation. Once an
+        # actuator candidate exists, recompute its actual mixture and coil
+        # limits before predicting comfort and charging cooling/reheat energy.
+        returned = self._return_temperature(t, flow, self._areas[group])
+        mixed = recirc * returned + (1.0 - recirc) * outside
+        supply = np.minimum(mixed, sat)
+        water_capacity = self.WATER_CAPACITY * np.sqrt(20.0) * np.maximum(water - supply, 0)
         conductance = self.AIR_CAPACITY * flow
         wanted = np.maximum(heating_kw[None, :] * 1000
                             + conductance * (heating_target[None, :] - supply[:, None]), 0)
@@ -244,7 +265,8 @@ class TransferPolicy(PIDWorstZonePolicy):
         off_violation = np.maximum(lo - off_prediction, 0) + np.maximum(off_prediction - hi, 0)
         off_cost = self.COMFORT_WEIGHT * np.sum(off_violation + 2 * off_violation**2)
         if off_cost <= cost[best]:
-            return {"run": False, "flow": np.zeros(len(group)), "supply": inside,
+            idle_inside = float(self._return_temperature(t, np.zeros_like(t), self._areas[group]))
+            return {"run": False, "flow": np.zeros(len(group)), "supply": idle_inside,
                     "reheat": np.zeros(len(group)), "damper": np.full(len(group), 0.1),
                     "valve": np.zeros(len(group)), "sat": 305.0, "pressure": 0.0,
                     "recirc": 0.7}

@@ -1,10 +1,3 @@
-"""One-step thermal prediction and physical HVAC candidate search (not RL).
-
-Original implementation using the local simulator's heat/flow equations. Only
-public observations and metadata are read. No simulator state, weather files,
-building identities, or future temperatures are available to this policy.
-"""
-
 from collections import deque
 import re
 
