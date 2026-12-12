@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Evaluate HVAC control policies on generated smart-building scenarios.
 
-Participants use this script to test their own policy. It ships with a trivial
-built-in ``default`` policy so it runs out of the box; replace it with your own.
+Evaluate the 15 versioned controllers in ``policies/`` and the reference
+baselines. Select one or more keys with ``--policies``, or use ``all`` for
+all 15 versioned controllers. The default is the local ``transfer`` controller.
 
 Policies must implement:
 
@@ -36,7 +37,21 @@ import gin
 import matplotlib.pyplot as plt
 import numpy as np
 
-from policies.HeatBalanceDispatchPolicy_v06 import HeatBalanceDispatchPolicy
+from policies.HeatBalanceDispatchPolicy_v01 import HeatBalanceDispatchPolicy as HeatBalanceDispatchV01Policy
+from policies.HeatBalanceDispatchPolicy_v02 import HeatBalanceDispatchPolicy as HeatBalanceDispatchV02Policy
+from policies.HeatBalanceDispatchPolicy_v03 import HeatBalanceDispatchPolicy as HeatBalanceDispatchV03Policy
+from policies.HeatBalanceDispatchPolicy_v04 import HeatBalanceDispatchPolicy as HeatBalanceDispatchV04Policy
+from policies.HeatBalanceDispatchPolicy_v06 import HeatBalanceDispatchPolicy as HeatBalanceDispatchV06Policy
+from policies.PIDWaterResetPolicy_v01 import TransferPolicy as PIDWaterResetV01Policy
+from policies.PIDWaterResetPolicy_v02 import TransferPolicy as PIDWaterResetV02Policy
+from policies.PIDWorstZonePolicy_v01 import TransferPolicy as PIDWorstZoneV01Policy
+from policies.PIDWorstZonePolicy_v02 import TransferPolicy as PIDWorstZoneV02Policy
+from policies.PIDWorstZonePolicy_v03 import TransferPolicy as PIDWorstZoneV03Policy
+from policies.PIDWorstZonePolicy_v04 import TransferPolicy as PIDWorstZoneV04Policy
+from policies.PIDWorstZonePolicy_v05 import TransferPolicy as PIDWorstZoneV05Policy
+from policies.PIDWorstZonePolicy_v06 import TransferPolicy as PIDWorstZoneV06Policy
+from policies.PIDWorstZonePolicy_v07 import TransferPolicy as PIDWorstZoneV07Policy
+from policies.PIDWorstZonePolicy_v08 import TransferPolicy as PIDWorstZoneV08Policy
 from smart_buildings.baselines.all_off import AllOffPolicy
 from smart_buildings.baselines.bang_bang import BangBangPolicy
 from smart_buildings.baselines.fixed_setpoint import FixedSetpointPolicy
@@ -45,7 +60,13 @@ from smart_buildings.baselines.pid import PIDPolicy
 # from. They are base classes, not runnable policies, so only the leaf is
 # imported here.
 from smart_buildings.baselines.pid_plus import PIDWaterResetPolicy
-from smart_buildings.baselines.transfer_policy import TransferPolicy
+from smart_buildings.baselines.transfer_policy import HeatBalanceDispatchPolicy as TransferPolicy
+from policies.legacy.heat_balance_dispatch_v3 import (
+    HeatBalanceDispatchPolicy as HeatBalanceDispatchV3Policy,
+)
+from policies.legacy.heat_balance_dispatch_v4 import (
+    HeatBalanceDispatchPolicy as HeatBalanceDispatchV4Policy,
+)
 
 # Gin registration imports. These are intentionally kept even if not directly
 # referenced below, because gin needs the configurables to be imported before
@@ -78,9 +99,8 @@ from smart_buildings.smart_control.utils.scenario_generator import (
 
 # Runnable policies, keyed by what you pass to --policies.
 #
-# "transfer" is the template you edit: it lives in baselines/transfer_policy.py,
-# ships returning the zero action, and its module docstring is the interface
-# contract. Register your own policy here.
+# "transfer" uses the current controller in baselines/transfer_policy.py.
+# Versioned controllers use their source file stems as CLI keys and output names.
 #
 # The other five are hand-written reference controllers. Four of them --
 # bang_bang, fixed_setpoint, pid and pid_water -- form the fixed baseline set
@@ -89,9 +109,29 @@ from smart_buildings.smart_control.utils.scenario_generator import (
 # and is deliberately not part of that set.
 #
 # There is no learned baseline, and no policy here requires torch.
+VERSIONED_POLICY_MAP: dict[str, type[Any]] = {
+    "PIDWaterResetPolicy_v01": PIDWaterResetV01Policy,
+    "PIDWaterResetPolicy_v02": PIDWaterResetV02Policy,
+    "PIDWorstZonePolicy_v01": PIDWorstZoneV01Policy,
+    "PIDWorstZonePolicy_v02": PIDWorstZoneV02Policy,
+    "PIDWorstZonePolicy_v03": PIDWorstZoneV03Policy,
+    "PIDWorstZonePolicy_v04": PIDWorstZoneV04Policy,
+    "PIDWorstZonePolicy_v05": PIDWorstZoneV05Policy,
+    "PIDWorstZonePolicy_v06": PIDWorstZoneV06Policy,
+    "PIDWorstZonePolicy_v07": PIDWorstZoneV07Policy,
+    "PIDWorstZonePolicy_v08": PIDWorstZoneV08Policy,
+    "HeatBalanceDispatchPolicy_v01": HeatBalanceDispatchV01Policy,
+    "HeatBalanceDispatchPolicy_v02": HeatBalanceDispatchV02Policy,
+    "HeatBalanceDispatchPolicy_v03": HeatBalanceDispatchV03Policy,
+    "HeatBalanceDispatchPolicy_v04": HeatBalanceDispatchV04Policy,
+    "HeatBalanceDispatchPolicy_v06": HeatBalanceDispatchV06Policy,
+}
+
 POLICY_MAP: dict[str, type[Any]] = {
+    **VERSIONED_POLICY_MAP,
     "transfer": TransferPolicy,
-    "HeatBalanceDispatchPolicy_v06": HeatBalanceDispatchPolicy,
+    "HeatBalanceDispatchv3": HeatBalanceDispatchV3Policy,
+    "HeatBalanceDispatchv4": HeatBalanceDispatchV4Policy,
     # The baseline set.
     "bang_bang": BangBangPolicy,
     "fixed_setpoint": FixedSetpointPolicy,
@@ -542,6 +582,8 @@ def run_policy(
     tracker.reset()
     obs = tracker.last_obs
     step_times: list[float] = []
+    policy_trace: list[dict[str, Any]] = []
+    step_diagnostics = getattr(policy, "step_diagnostics", None)
 
     for _ in range(num_steps):
         raw_action = get_policy_action(policy, obs)
@@ -550,6 +592,8 @@ def run_policy(
         t0 = time.time()
         obs, _, terminated, truncated, _ = tracker.step(action)
         step_times.append(time.time() - t0)
+        if callable(step_diagnostics):
+            policy_trace.append({**step_diagnostics(), "timestamp": str(tracker.timestamps[-1])})
 
         if terminated or truncated:
             break
@@ -560,6 +604,7 @@ def run_policy(
         "total_reward": float(np.sum(rewards)) if rewards else 0.0,
         "mean_reward": float(np.mean(rewards)) if rewards else 0.0,
         "seconds_per_step": float(np.mean(step_times)) if step_times else 0.0,
+        "policy_trace": policy_trace,
     }
 
 
@@ -708,9 +753,17 @@ def evaluate_policy_for_config(
     action_spec = env.action_spec()
 
     policy = initialize_policy(policy_class, building_meta_data, action_spec)
-    policy_name = get_policy_name(policy, policy_key)
+    # Several versions share a class name; use the CLI key to avoid overwrites.
+    policy_name = policy_key
 
     compact_summary = run_policy(env, tracker, policy, num_steps)
+
+    diagnostics = getattr(policy, "diagnostics", None)
+    policy_diagnostics = None
+    if callable(diagnostics):
+        policy_diagnostics = diagnostics()
+        print(f"Diagnostics ({policy_name}):")
+        print(json.dumps(policy_diagnostics, indent=2))
 
     if save_video:
         video_path = scenario_results_dir / policy_name / "simulation.mp4"
@@ -723,6 +776,9 @@ def evaluate_policy_for_config(
 
     print("Saving data...")
     summary = save_data(tracker, scenario_results_dir, policy_name)
+    if compact_summary["policy_trace"]:
+        pd.DataFrame(compact_summary["policy_trace"]).to_csv(
+            scenario_results_dir / policy_name / "policy_trace.csv", index=False)
     summary.update(
         {
             "seconds_per_step": compact_summary["seconds_per_step"],
@@ -732,7 +788,8 @@ def evaluate_policy_for_config(
             "num_ahus": len(building_meta_data["ahu_zone_assignments"]),
         }
     )
-
+    if policy_diagnostics is not None:
+        summary["diagnostics"] = policy_diagnostics
     with open(scenario_results_dir / policy_name / "summary.json", "w") as f:
         json.dump(summary, f, indent=2)
 
@@ -783,15 +840,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Evaluate HVAC control policies on generated smart-building scenarios. "
-            "Ships with a trivial 'default' policy; register your own in POLICY_MAP."
+            "Use --policies all to evaluate the 15 versioned policies."
         ),
     )
     parser.add_argument(
         "--policies",
         nargs="+",
         default=["transfer"],
-        choices=sorted(POLICY_MAP.keys()),
-        help="Policy keys to evaluate (default: transfer, the editable template)",
+        choices=["all", *sorted(POLICY_MAP.keys())],
+        help="Policy keys to evaluate; 'all' selects the 15 versioned policies (default: transfer)",
     )
     parser.add_argument(
         "--scenarios-dir",
@@ -849,6 +906,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = build_arg_parser().parse_args(argv)
+    policy_keys = []
+    for key in args.policies:
+        policy_keys.extend(VERSIONED_POLICY_MAP if key == "all" else [key])
+    args.policies = list(dict.fromkeys(policy_keys))
 
     args.results_dir.mkdir(parents=True, exist_ok=True)
 

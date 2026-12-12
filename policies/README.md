@@ -1,5 +1,22 @@
 # Policy Source Files (`policies/`)
 
+Run commands from the repository root. Each of the 15 versioned source files
+is registered in the evaluator under its filename without `.py`.
+
+```powershell
+# One policy on all five weather scenarios for building_train_1.
+D:\ML_BTL\.venv\Scripts\python.exe -m smart_buildings.evaluate --policies HeatBalanceDispatchPolicy_v06 --buildings building_train_1 --steps 8640 --results-dir smart_buildings/results/v06
+
+# All 15 versioned policies on the same five scenarios (75 full runs).
+D:\ML_BTL\.venv\Scripts\python.exe -m smart_buildings.evaluate --policies all --buildings building_train_1 --steps 8640 --results-dir smart_buildings/results/all_policies
+```
+
+You can pass multiple policy keys after `--policies`. Results are saved under
+`<results-dir>/<building>/<weather>/<policy-key>/` to keep versions separate.
+`all` selects the 15 versioned policies; baselines and legacy aliases can be
+selected explicitly. Use `--steps 288` for a short test, whose score is not
+comparable to a full 8640-step episode.
+
 Standalone Python policy files grouped by policy class lineage and numbered sequentially in chronological order of change (excluding failed/cancelled Kaggle versions `V2, V3, V5, V9, V11, V12, V16`).
 
 ## 1. `PIDWorstZonePolicy` (`TransferPolicy(PIDWorstZonePolicy)` — 8 Versions)
