@@ -1,0 +1,18 @@
+{
+  "state_snapshot": {
+    "morning_start_hour": 6,
+    "evening_start_hour": 19,
+    "n_discrete": 5,
+    "n_continuous": 92,
+    "_zone_mean": 295.0,
+    "_zone_std": 5.0,
+    "hod_sin_index": 313,
+    "hod_cos_index": 301,
+    "dow_sin_index": 337,
+    "dow_cos_index": 325,
+    "n_ahu": 4,
+    "water_temp_idx": 12,
+    "water_pressure_idx": 13,
+    "water_discrete_idx": 4
+  }
+}

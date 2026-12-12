@@ -1,0 +1,97 @@
+{
+  "state_snapshot": {
+    "morning_start_hour": 6,
+    "evening_start_hour": 19,
+    "n_discrete": 5,
+    "n_continuous": 92,
+    "zone_air_temperature_sensor_mean": 295.0,
+    "zone_air_temperature_sensor_std": 5.0,
+    "hod_sin_index": 313,
+    "hod_cos_index": 301,
+    "dow_sin_index": 337,
+    "dow_cos_index": 325,
+    "kp": 0.5,
+    "ki": 0.02,
+    "kd": 0.1,
+    "integral_limit": 10.0,
+    "zone_damper_full_k": 2.0,
+    "n_ahu": 4,
+    "water_temp_idx": 12,
+    "water_pressure_idx": 13,
+    "water_discrete_idx": 4,
+    "_mass_temperature": {
+      "shape": [
+        39
+      ],
+      "min": 289.7821430179811,
+      "max": 295.48584801792595,
+      "mean": 291.07616518937294
+    },
+    "_last_observed": {
+      "shape": [
+        39
+      ],
+      "min": 291.7162780761719,
+      "max": 295.2068176269531,
+      "mean": 292.5539245605469
+    },
+    "_residual": {
+      "shape": [
+        39
+      ],
+      "min": -0.700545354449567,
+      "max": 0.9458430942026193,
+      "mean": -0.1421561390321385
+    },
+    "_model": {
+      "shape": [
+        39,
+        4
+      ],
+      "min": -0.581218111108176,
+      "max": 1.7848353860302189,
+      "mean": 0.45346914716779013
+    },
+    "_covariance": {
+      "shape": [
+        39,
+        4,
+        4
+      ],
+      "min": -0.0849287707799052,
+      "max": 0.7235203496269348,
+      "mean": 0.08251916188366859
+    },
+    "prediction_mae": 0.07837021679847664,
+    "persistence_mae": 0.06258746981620789,
+    "prediction_count": 8638,
+    "last_prediction": {
+      "shape": [
+        39
+      ],
+      "min": 292.3957747298356,
+      "max": 295.2667765866528,
+      "mean": 293.5303121294163
+    },
+    "last_current_estimate": {
+      "shape": [
+        39
+      ],
+      "min": 292.1377034121035,
+      "max": 295.23713543141815,
+      "mean": 293.0322991384424
+    },
+    "_step": 8640,
+    "_climate_regime": "ARCTIC_COLD",
+    "_zone_count": 39,
+    "_areas": {
+      "shape": [
+        39
+      ],
+      "min": 59.64,
+      "max": 345.84000000000003,
+      "mean": 145.34051282051283
+    },
+    "_water_sensor": 299
+  }
+}

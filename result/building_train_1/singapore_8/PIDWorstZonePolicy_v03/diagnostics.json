@@ -1,0 +1,107 @@
+{
+  "diagnostics": {
+    "zones": 39,
+    "steps": 8640,
+    "prediction_horizon_steps": 1,
+    "labeled_predictions": 8638,
+    "forecast_mae_K": 0.051352100536445094,
+    "persistence_mae_K": 0.06052747368812561,
+    "mean_residual_K_per_step": -0.16279190639530855,
+    "mean_abs_residual_K_per_step": 0.16279190639530855,
+    "mean_thermal_gain_K_per_kW_step": 0.29648619333372955
+  },
+  "state_snapshot": {
+    "morning_start_hour": 6,
+    "evening_start_hour": 19,
+    "n_discrete": 5,
+    "n_continuous": 92,
+    "zone_air_temperature_sensor_mean": 295.0,
+    "zone_air_temperature_sensor_std": 5.0,
+    "hod_sin_index": 313,
+    "hod_cos_index": 301,
+    "dow_sin_index": 337,
+    "dow_cos_index": 325,
+    "kp": 0.5,
+    "ki": 0.02,
+    "kd": 0.1,
+    "integral_limit": 10.0,
+    "zone_damper_full_k": 2.0,
+    "n_ahu": 4,
+    "water_temp_idx": 12,
+    "water_pressure_idx": 13,
+    "water_discrete_idx": 4,
+    "_mass_temperature": {
+      "shape": [
+        39
+      ],
+      "min": 297.0183352198482,
+      "max": 297.6787785242176,
+      "mean": 297.4285831428971
+    },
+    "_last_observed": {
+      "shape": [
+        39
+      ],
+      "min": 296.9223327636719,
+      "max": 297.1684875488281,
+      "mean": 297.0325927734375
+    },
+    "_residual": {
+      "shape": [
+        39
+      ],
+      "min": -0.38807422640272454,
+      "max": -0.004227257469197575,
+      "mean": -0.16279190639530855
+    },
+    "_model": {
+      "shape": [
+        39,
+        4
+      ],
+      "min": -0.1450163560062334,
+      "max": 2.0,
+      "mean": 0.7704537426311207
+    },
+    "_covariance": {
+      "shape": [
+        39,
+        4,
+        4
+      ],
+      "min": -0.12100553660782493,
+      "max": 14.941561137201472,
+      "mean": 0.566169285615827
+    },
+    "prediction_mae": 0.051352100536445094,
+    "persistence_mae": 0.06052747368812561,
+    "prediction_count": 8638,
+    "last_prediction": {
+      "shape": [
+        39
+      ],
+      "min": 296.9378577543975,
+      "max": 297.08452444678153,
+      "mean": 297.0057423410543
+    },
+    "last_current_estimate": {
+      "shape": [
+        39
+      ],
+      "min": 296.93127573673667,
+      "max": 297.09668086072537,
+      "mean": 297.0148449246887
+    },
+    "_step": 8640,
+    "_zone_count": 39,
+    "_areas": {
+      "shape": [
+        39
+      ],
+      "min": 59.64,
+      "max": 345.84000000000003,
+      "mean": 145.34051282051283
+    },
+    "_water_sensor": 299
+  }
+}

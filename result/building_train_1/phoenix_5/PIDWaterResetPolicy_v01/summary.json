@@ -1,0 +1,43 @@
+{
+  "policy": "PIDWaterResetPolicy_v01",
+  "total_reward": -1043.7915602694848,
+  "total_steps": 8640,
+  "avg_reward": -0.1208092083645237,
+  "avg_occupancy": 14.824421296296297,
+  "avg_zone_temp": 297.0237304605926,
+  "productivity_weight": 0.6,
+  "energy_weight": 0.2,
+  "carbon_weight": 0.2,
+  "total_normalized_productivity_regret": -879.0048053361243,
+  "total_normalized_energy_cost": 1933.7952640969306,
+  "total_normalized_carbon_emission": 648.1481145358412,
+  "diagnostics": {
+    "state_snapshot": {
+      "morning_start_hour": 6,
+      "evening_start_hour": 19,
+      "n_discrete": 5,
+      "n_continuous": 92,
+      "zone_air_temperature_sensor_mean": 295.0,
+      "zone_air_temperature_sensor_std": 5.0,
+      "hod_sin_index": 313,
+      "hod_cos_index": 301,
+      "dow_sin_index": 337,
+      "dow_cos_index": 325,
+      "kp": 0.5,
+      "ki": 0.02,
+      "kd": 0.1,
+      "integral_limit": 10.0,
+      "zone_damper_full_k": 2.0,
+      "n_ahu": 4,
+      "water_temp_idx": 12,
+      "water_pressure_idx": 13,
+      "water_discrete_idx": 4,
+      "_water_integral": 0.0
+    }
+  },
+  "seconds_per_step": 0.07675389953785472,
+  "n_discrete_action": 5,
+  "n_continuous_action": 92,
+  "num_zone_temp_features": 39,
+  "num_ahus": 4
+}

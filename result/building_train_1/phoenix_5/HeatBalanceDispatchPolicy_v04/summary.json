@@ -1,0 +1,299 @@
+{
+  "policy": "HeatBalanceDispatchPolicy_v04",
+  "total_reward": -119.85259620164288,
+  "total_steps": 8640,
+  "avg_reward": -0.013871828264079037,
+  "avg_occupancy": 14.824421296296297,
+  "avg_zone_temp": 299.6355185704929,
+  "productivity_weight": 0.6,
+  "energy_weight": 0.2,
+  "carbon_weight": 0.2,
+  "total_normalized_productivity_regret": -0.8396844692191507,
+  "total_normalized_energy_cost": 485.11118287732825,
+  "total_normalized_carbon_emission": 111.63274489805917,
+  "diagnostics": {
+    "diagnostics": {
+      "occupancy_departures_seen": 1288,
+      "occupancy_departures_credited": 898,
+      "occupancy_released_zone_steps": 8801,
+      "occupancy_pulse_steps": 0,
+      "occupancy_ahu_on_steps": 14160,
+      "occupancy_ahu_off_steps": 20400,
+      "occupancy_shortfall_k": 2426.397044516225,
+      "occupancy_signature": 1.0195246513442353,
+      "occupancy_capacity": 2,
+      "occupancy_day_disabled": 0.0,
+      "occupancy_lead_scale": 1.3731827385051623,
+      "rls_updates": 8596,
+      "rls_dead": false,
+      "env_ua_mean": 51.32968665512487,
+      "env_ua_prior_mean": 67.4,
+      "nbr_k_mean": 215.29723765960892,
+      "electric_weight": 1.9629107414470812,
+      "comfort_weight_active": 44066.911295310114,
+      "water_target": 310.0,
+      "recovery_extended_group_steps": 0,
+      "recovery_capacity_limited_group_steps": 0,
+      "recovery_max_lead_hours": 3.0,
+      "precool_active_steps": 0,
+      "fallback_count": 0
+    },
+    "state_snapshot": {
+      "_pid": null,
+      "_pid_failed": false,
+      "_fallback_count": 0,
+      "n_continuous": 92,
+      "n_discrete": 5,
+      "n_obs": 352,
+      "nz": 39,
+      "damper_slot": {
+        "shape": [
+          39
+        ],
+        "min": 14.0,
+        "max": 90.0,
+        "mean": 52.0
+      },
+      "valve_slot": {
+        "shape": [
+          39
+        ],
+        "min": 15.0,
+        "max": 91.0,
+        "mean": 53.0
+      },
+      "temp_col": {
+        "shape": [
+          39
+        ],
+        "min": 5.0,
+        "max": 233.0,
+        "mean": 119.0
+      },
+      "flow_col": {
+        "shape": [
+          39
+        ],
+        "min": 2.0,
+        "max": 230.0,
+        "mean": 116.0
+      },
+      "na": 4,
+      "zone_ahu": {
+        "shape": [
+          39
+        ],
+        "min": 0.0,
+        "max": 3.0,
+        "mean": 1.4871794871794872
+      },
+      "water_col": 299,
+      "now_col": 349,
+      "soon_col": 350,
+      "count_col": 351,
+      "day_start": 6.0,
+      "day_end": 19.0,
+      "area": {
+        "shape": [
+          39
+        ],
+        "min": 59.64,
+        "max": 345.84000000000003,
+        "mean": 145.34051282051283
+      },
+      "_ua": {
+        "shape": [
+          39
+        ],
+        "min": 0.0,
+        "max": 155.22,
+        "mean": 67.4
+      },
+      "_adj": {
+        "shape": [
+          39,
+          39
+        ],
+        "min": 0.0,
+        "max": 0.71900826446281,
+        "mean": 0.02564102564102564
+      },
+      "_nbr_prior": {
+        "shape": [
+          39
+        ],
+        "min": 54.0,
+        "max": 182.5,
+        "mean": 108.84615384615384
+      },
+      "k": 8640,
+      "gain0": {
+        "shape": [
+          39
+        ],
+        "min": 0.00023976040838294453,
+        "max": 0.0013903209194359078,
+        "mean": 0.0006678235412624111
+      },
+      "gain": {
+        "shape": [
+          39
+        ],
+        "min": 0.00032171346909434963,
+        "max": 0.0010736920476422948,
+        "mean": 0.0005640654695262578
+      },
+      "load": {
+        "shape": [
+          39
+        ],
+        "min": 105.74723031553941,
+        "max": 1695.5850492233915,
+        "mean": 682.9218071173689
+      },
+      "occ_load": {
+        "shape": [
+          39
+        ],
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      },
+      "coupling": {
+        "shape": [
+          39
+        ],
+        "min": 477.12,
+        "max": 2766.7200000000003,
+        "mean": 1162.7241025641026
+      },
+      "mass": {
+        "shape": [
+          39
+        ],
+        "min": 298.1358240957337,
+        "max": 301.99211610257595,
+        "mean": 300.11444616717057
+      },
+      "mode_step": {
+        "shape": [
+          39
+        ],
+        "min": 0.0,
+        "max": 2732.659733749734,
+        "mean": 976.2820579076732
+      },
+      "noise": {
+        "shape": [
+          39
+        ],
+        "min": 0.0009442671436004979,
+        "max": 0.03745753387784736,
+        "mean": 0.011832014805644159
+      },
+      "seen": {
+        "shape": [
+          39
+        ],
+        "min": 296.8694457411766,
+        "max": 297.1833495795727,
+        "mean": 297.0145662663839
+      },
+      "last_flow": {
+        "shape": [
+          39
+        ],
+        "min": 0.13035401083075573,
+        "max": 0.9547399839626795,
+        "mean": 0.32689052155771203
+      },
+      "boost_until": -1,
+      "lead_scale": {
+        "shape": [
+          4
+        ],
+        "min": 0.5746031640432296,
+        "max": 1.9322196310818855,
+        "mean": 1.3731827385051623
+      },
+      "innovation": {
+        "shape": [
+          39
+        ],
+        "min": -0.04556212844408947,
+        "max": 0.10575210926259615,
+        "mean": 0.01900673282673674
+      },
+      "sensitivity": {
+        "shape": [
+          39
+        ],
+        "min": 0.00012987865972620963,
+        "max": 0.00045122386583119553,
+        "mean": 0.00028166543499065315
+      },
+      "ELECTRIC_WEIGHT": 1.9629107414470812,
+      "_alpha_gas": 2.7621802117354105e-07,
+      "out_ema": 311.836275921018,
+      "cool_ema": 0.4413129562872981,
+      "_theta": {
+        "shape": [
+          39,
+          2
+        ],
+        "min": 0.0,
+        "max": 435.6891088629067,
+        "mean": 133.31346215736687
+      },
+      "_P": {
+        "shape": [
+          39,
+          2,
+          2
+        ],
+        "min": -0.004239891195418552,
+        "max": 0.1595078674289272,
+        "mean": 0.005532816016899655
+      },
+      "_rls_dead": false,
+      "rls_updates": 8596,
+      "count_1": 0.0,
+      "count_2": 0.0,
+      "departures": {
+        "shape": [
+          39
+        ],
+        "min": 0.0,
+        "max": 0.0,
+        "mean": 0.0
+      },
+      "peak": 74.0,
+      "leaving": false,
+      "day_off": false,
+      "sense_dead": false,
+      "_last_water_target": 310.0,
+      "_last_w_comfort": 44066.911295310114,
+      "_step_required_heat_w": 0.0,
+      "_step_selected_heat_w": 0.0,
+      "_step_saturated_zones": 0,
+      "_step_delivered_heat_w": 0.0,
+      "recovery_extended_group_steps": 0,
+      "recovery_capacity_limited_group_steps": 0,
+      "recovery_max_lead_hours": 3.0,
+      "precool_active_steps": 0,
+      "estimate_full": {
+        "shape": [
+          39
+        ],
+        "min": 296.9166437616269,
+        "max": 297.080075065725,
+        "mean": 296.9915730805859
+      }
+    }
+  },
+  "seconds_per_step": 0.08452099401641774,
+  "n_discrete_action": 5,
+  "n_continuous_action": 92,
+  "num_zone_temp_features": 39,
+  "num_ahus": 4
+}

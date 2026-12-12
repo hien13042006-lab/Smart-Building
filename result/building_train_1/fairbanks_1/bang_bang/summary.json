@@ -1,0 +1,37 @@
+{
+  "policy": "bang_bang",
+  "total_reward": -2479.084863357246,
+  "total_steps": 8640,
+  "avg_reward": -0.28693111844412567,
+  "avg_occupancy": 13.433564814814815,
+  "avg_zone_temp": 291.3374886532168,
+  "productivity_weight": 0.6,
+  "energy_weight": 0.2,
+  "carbon_weight": 0.2,
+  "total_normalized_productivity_regret": -964.9666382838041,
+  "total_normalized_energy_cost": 3739.09200784564,
+  "total_normalized_carbon_emission": 5761.432395875454,
+  "diagnostics": {
+    "state_snapshot": {
+      "morning_start_hour": 6,
+      "evening_start_hour": 19,
+      "n_discrete": 5,
+      "n_continuous": 92,
+      "_zone_mean": 295.0,
+      "_zone_std": 5.0,
+      "hod_sin_index": 313,
+      "hod_cos_index": 301,
+      "dow_sin_index": 337,
+      "dow_cos_index": 325,
+      "n_ahu": 4,
+      "water_temp_idx": 12,
+      "water_pressure_idx": 13,
+      "water_discrete_idx": 4
+    }
+  },
+  "seconds_per_step": 0.09259458664390775,
+  "n_discrete_action": 5,
+  "n_continuous_action": 92,
+  "num_zone_temp_features": 39,
+  "num_ahus": 4
+}

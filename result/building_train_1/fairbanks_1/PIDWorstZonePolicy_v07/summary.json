@@ -1,0 +1,116 @@
+{
+  "policy": "PIDWorstZonePolicy_v07",
+  "total_reward": -463.0784783181589,
+  "total_steps": 8640,
+  "avg_reward": -0.05359704610163876,
+  "avg_occupancy": 13.433564814814815,
+  "avg_zone_temp": 292.0980194852893,
+  "productivity_weight": 0.6,
+  "energy_weight": 0.2,
+  "carbon_weight": 0.2,
+  "total_normalized_productivity_regret": -50.5742759544778,
+  "total_normalized_energy_cost": 621.8925065907824,
+  "total_normalized_carbon_emission": 1541.7770580828656,
+  "diagnostics": {
+    "state_snapshot": {
+      "morning_start_hour": 6,
+      "evening_start_hour": 19,
+      "n_discrete": 5,
+      "n_continuous": 92,
+      "zone_air_temperature_sensor_mean": 295.0,
+      "zone_air_temperature_sensor_std": 5.0,
+      "hod_sin_index": 313,
+      "hod_cos_index": 301,
+      "dow_sin_index": 337,
+      "dow_cos_index": 325,
+      "kp": 0.5,
+      "ki": 0.02,
+      "kd": 0.1,
+      "integral_limit": 10.0,
+      "zone_damper_full_k": 2.0,
+      "n_ahu": 4,
+      "water_temp_idx": 12,
+      "water_pressure_idx": 13,
+      "water_discrete_idx": 4,
+      "_mass_temperature": {
+        "shape": [
+          39
+        ],
+        "min": 289.7822589629521,
+        "max": 295.4861744122924,
+        "mean": 291.07621997676415
+      },
+      "_last_observed": {
+        "shape": [
+          39
+        ],
+        "min": 291.72625732421875,
+        "max": 295.2079772949219,
+        "mean": 292.55517578125
+      },
+      "_residual": {
+        "shape": [
+          39
+        ],
+        "min": -0.7002218135178113,
+        "max": 0.9447324692630615,
+        "mean": -0.13864794192715252
+      },
+      "_model": {
+        "shape": [
+          39,
+          4
+        ],
+        "min": -0.5432936263039798,
+        "max": 1.78759171074709,
+        "mean": 0.4581135182099254
+      },
+      "_covariance": {
+        "shape": [
+          39,
+          4,
+          4
+        ],
+        "min": -0.08537114860836592,
+        "max": 0.7243969444172457,
+        "mean": 0.08287827639266714
+      },
+      "prediction_mae": 0.09083446968419921,
+      "persistence_mae": 0.06255268305540085,
+      "prediction_count": 8638,
+      "last_prediction": {
+        "shape": [
+          39
+        ],
+        "min": 292.39845513507095,
+        "max": 295.25620077136216,
+        "mean": 293.5325629975052
+      },
+      "last_current_estimate": {
+        "shape": [
+          39
+        ],
+        "min": 292.1388693787408,
+        "max": 295.232708847767,
+        "mean": 293.0362822313887
+      },
+      "_step": 8640,
+      "_climate_regime": "ARCTIC_COLD",
+      "_zone_count": 39,
+      "_areas": {
+        "shape": [
+          39
+        ],
+        "min": 59.64,
+        "max": 345.84000000000003,
+        "mean": 145.34051282051283
+      },
+      "_water_sensor": 299
+    }
+  },
+  "seconds_per_step": 0.09765658201994719,
+  "n_discrete_action": 5,
+  "n_continuous_action": 92,
+  "num_zone_temp_features": 39,
+  "num_ahus": 4
+}
