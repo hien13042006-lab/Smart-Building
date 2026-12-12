@@ -22,7 +22,7 @@ Standalone Python policy files grouped by policy class lineage and numbered sequ
 | [`PIDWaterResetPolicy_v01.py`](./PIDWaterResetPolicy_v01.py) | `smart-buiding` V6 | `373899096` | 15 | `-143.9000` | `0.07364` | Pure `PIDWaterResetPolicy` baseline with `USE_SENSOR_BAND = True` |
 | [`PIDWaterResetPolicy_v02.py`](./PIDWaterResetPolicy_v02.py) | `smart-buiding` V7 | `374217721` | 285 | `-163.9004` | `0.05533` | Forecast-driven `PIDWaterResetPolicy` |
 
-## 3. `HeatBalanceDispatchPolicy` (4 Versions)
+## 3. `HeatBalanceDispatchPolicy` (5 Versions)
 
 | File | Origin | Lines | `atlanta_2` Total Reward | Public Score | Key Change |
 |---|---|---:|---:|---:|---|
@@ -30,3 +30,4 @@ Standalone Python policy files grouped by policy class lineage and numbered sequ
 | [`HeatBalanceDispatchPolicy_v02.py`](./HeatBalanceDispatchPolicy_v02.py) | `riel-or-fake duy bản 2.ipynb` (Duy v2) | 1,144 | `-22.4507` | `0.00937` | Heat-Balance Dispatch v3: exact tariff/comfort scaling, echo-free occupancy, analytical `(P, SAT, r)`, 2-pass return air, hydronics, per-AHU lead |
 | [`HeatBalanceDispatchPolicy_v03.py`](./HeatBalanceDispatchPolicy_v03.py) | `riel-or-fake hiển bản 1.ipynb` (Hiển v1) | 1,283 | `-22.4429` | `0.00936` | V4 standalone: v3 + model-based morning recovery scheduling + free-economizer TOU pre-cooling |
 | [`HeatBalanceDispatchPolicy_v04.py`](./HeatBalanceDispatchPolicy_v04.py) | `riel-or-fake-03718e.ipynb` | 1,313 | `-22.3368` | `0.00934` | V4 tightened comfort margins (`BASE_MARGIN=0.02`, `MARGIN_SIGMA=1.0`, `MAX_MARGIN=0.25`) + `diagnostics()` / `step_diagnostics()` |
+| [`HeatBalanceDispatchPolicy_v06.py`](./HeatBalanceDispatchPolicy_v06.py) | `riel-or-fake-hb-v06.ipynb` | 1,356 | `-22.1767` | `0.00924` | Dynamic boiler warmup (`+2.5 K/step`) in `_recovery_hours()`, heating-only late-start convex ramp (`HEAT_RAMP_EXP=1.3`, `LEAD_CUSHION_STEPS=2.5`), lead-synced boiler tank pre-warm (`BOILER_PREWARM_EXTRA_H=0.75`), `PULSE_CHARGE_K=0.20`, `OCC_RELEASE_WARM=8.0` |
