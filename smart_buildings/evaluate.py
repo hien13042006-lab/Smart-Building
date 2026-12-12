@@ -36,6 +36,7 @@ import gin
 import matplotlib.pyplot as plt
 import numpy as np
 
+from policies.HeatBalanceDispatchPolicy_v06 import HeatBalanceDispatchPolicy
 from smart_buildings.baselines.all_off import AllOffPolicy
 from smart_buildings.baselines.bang_bang import BangBangPolicy
 from smart_buildings.baselines.fixed_setpoint import FixedSetpointPolicy
@@ -90,6 +91,7 @@ from smart_buildings.smart_control.utils.scenario_generator import (
 # There is no learned baseline, and no policy here requires torch.
 POLICY_MAP: dict[str, type[Any]] = {
     "transfer": TransferPolicy,
+    "HeatBalanceDispatchPolicy_v06": HeatBalanceDispatchPolicy,
     # The baseline set.
     "bang_bang": BangBangPolicy,
     "fixed_setpoint": FixedSetpointPolicy,
